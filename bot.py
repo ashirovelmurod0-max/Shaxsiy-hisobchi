@@ -46,7 +46,7 @@ try:
 except Exception:
     pass
 
-VERSIYA = "1.1"
+VERSIYA = "1.1.1"
 PAPKA = os.path.dirname(os.path.abspath(__file__))
 TZ = timezone(timedelta(hours=5))  # O'zbekiston vaqti (UTC+5)
 HAFTA = ["dushanba", "seshanba", "chorshanba", "payshanba", "juma", "shanba", "yakshanba"]
@@ -308,12 +308,18 @@ def kalit_yasa(ism):
 
 def bir_marta(kalit):
     """Shu kalit bilan xabar hali yuborilmagan bo'lsa True qaytaradi va belgilab qo'yadi."""
+    cur = DB.execute("INSERT OR IGNORE INTO yuborilgan (kalit) VALUES (?)", (kalit,))
+    DB.commit()  # takror bo'lsa ham tranzaksiya yopiladi — aks holda baza qulflanib qoladi
+    return cur.rowcount == 1
+
+
+def tranzaksiyani_yop():
+    """Xatolik sabab ochiq qolgan tranzaksiyani bekor qiladi, shunda baza boshqalar uchun qulflanmaydi."""
     try:
-        DB.execute("INSERT INTO yuborilgan (kalit) VALUES (?)", (kalit,))
-        DB.commit()
-        return True
-    except sqlite3.IntegrityError:
-        return False
+        if DB.ulanish().in_transaction:
+            DB.rollback()
+    except Exception:
+        pass
 
 
 def oy_kuni(oy, kun):
@@ -1639,6 +1645,7 @@ def javob_ol(hid, ism, matn, rasm=None):
                     try:
                         natija = vositani_bajar(hid, blok["name"], blok.get("input") or {}, navbat)
                     except Exception as e:
+                        tranzaksiyani_yop()
                         natija = {"xato": str(e)}
                     natijalar.append({"type": "tool_result", "tool_use_id": blok["id"],
                                       "content": json.dumps(natija, ensure_ascii=False)})
@@ -2155,6 +2162,8 @@ class IlovaServer(BaseHTTPRequestHandler):
         except Exception as e:
             traceback.print_exc()
             self._yubor(500, {"xato": f"Server xatosi: {e}"})
+        finally:
+            tranzaksiyani_yop()
 
 
 _QULFLAR = {}
@@ -2781,6 +2790,8 @@ def rejali_ishlar():
                 kechki_hisobotlar()
         except Exception:
             traceback.print_exc()
+        finally:
+            tranzaksiyani_yop()
         time.sleep(60)
 
 
@@ -2862,6 +2873,8 @@ class Navbat:
                     fn(*args)
                 except Exception:
                     traceback.print_exc()
+                finally:
+                    tranzaksiyani_yop()
 
 
 # ───────────────────────── Asosiy sikl ─────────────────────────
