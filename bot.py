@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-SHAXSIY HISOBCHI — odamlar uchun shaxsiy moliya boti (Telegram), 1-versiya
+SHAXSIY HISOBCHI — odamlar uchun shaxsiy moliya boti (Telegram + Mini App)
 
 Bu faylni o'zgartirish shart emas.
 Sozlamalar: serverda (Railway) — "Variables" bo'limida; kompyuterda — "sozlamalar.txt" faylida.
@@ -17,9 +17,12 @@ Imkoniyatlar:
   • Chek, SMS, Click/Payme skrinshotini o'qish
   • Kunlik hisobot, haftalik tahlil, Excel
   • Bepul sinov muddati, obuna, admin buyruqlari, kunlik zaxira nusxa
+1.1: Telegram Mini App (webapp/index.html): bosh sahifa, tarix, byudjet, qarzlar, hamyonlar
 """
 import base64
 import calendar
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -35,7 +38,7 @@ from collections import deque
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 from xml.sax.saxutils import escape
 
 try:
@@ -43,7 +46,7 @@ try:
 except Exception:
     pass
 
-VERSIYA = "1.0"
+VERSIYA = "1.1"
 PAPKA = os.path.dirname(os.path.abspath(__file__))
 TZ = timezone(timedelta(hours=5))  # O'zbekiston vaqti (UTC+5)
 HAFTA = ["dushanba", "seshanba", "chorshanba", "payshanba", "juma", "shanba", "yakshanba"]
@@ -58,7 +61,8 @@ def toxta(xabar):
 
 
 SOZLAMA_KALITLARI = ("TELEGRAM_TOKEN", "CLAUDE_API_KEY", "ADMIN_ID", "MODEL", "BOT_NOMI", "HISOBOT_SOATI",
-                     "ESLATMA_SOATI", "SINOV_KUNI", "OBUNA_KUNI", "TOLOV_MATNI", "DATA_DIR", "ZAXIRA", "PARALLEL")
+                     "ESLATMA_SOATI", "SINOV_KUNI", "OBUNA_KUNI", "TOLOV_MATNI", "DATA_DIR", "ZAXIRA", "PARALLEL",
+                     "WEBAPP_URL")
 
 
 def sozlamalarni_oqi():
@@ -1649,6 +1653,549 @@ def javob_ol(hid, ism, matn, rasm=None):
     return yakuniy, navbat
 
 
+# ───────────────────────── Mini App: API ─────────────────────────
+
+ILOVA_FAYLI = os.path.join(PAPKA, "webapp", "index.html")
+_domen = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "").strip()
+WEBAPP_URL = (S.get("WEBAPP_URL") or (f"https://{_domen}" if _domen else "")).rstrip("/")
+DEV_USER = butun(os.environ.get("DEV_USER_ID"), 0) if not SERVERDA else 0  # faqat kompyuterda sinash uchun
+
+
+def initdata_tekshir(init_data):
+    """Telegram Mini App initData imzosini tekshiradi. To'g'ri bo'lsa foydalanuvchi ma'lumotini qaytaradi."""
+    if not init_data:
+        return None
+    juftlar = dict(parse_qsl(init_data, keep_blank_values=True))
+    imzo = juftlar.pop("hash", None)
+    if not imzo:
+        return None
+    tekshir = "\n".join(f"{k}={v}" for k, v in sorted(juftlar.items()))
+    sir = hmac.new(b"WebAppData", TELEGRAM_TOKEN.encode(), hashlib.sha256).digest()
+    if not hmac.compare_digest(hmac.new(sir, tekshir.encode(), hashlib.sha256).hexdigest(), imzo):
+        return None
+    if time.time() - butun(juftlar.get("auth_date"), 0) > 7 * 86400:
+        return None
+    try:
+        return json.loads(juftlar.get("user", "{}"))
+    except ValueError:
+        return None
+
+
+class ApiXato(Exception):
+    def __init__(self, matn, kod=400):
+        super().__init__(matn)
+        self.kod = kod
+
+
+def _son(v, nom="Summa", musbat=True):
+    try:
+        x = float(str(v).replace(" ", "").replace(" ", "").replace(",", "."))
+    except (TypeError, ValueError):
+        raise ApiXato(f"{nom} son bo'lishi kerak")
+    if musbat and x <= 0:
+        raise ApiXato(f"{nom} musbat bo'lishi kerak")
+    return x
+
+
+def _toifa_json(r):
+    return {"id": r[0], "nomi": r[1], "turi": r[2], "belgi": r[3] or "🏷", "limit": r[4]} if r else None
+
+
+def _amal_json(r, tf, hm):
+    """r: id, sana, vaqt, turi, summa, valyuta, summa_som, toifa_id, hamyon_id, hamyon2_id, summa2, izoh, manba"""
+    return {"id": r[0], "sana": r[1], "vaqt": r[2], "turi": r[3], "summa": r[4], "valyuta": r[5], "som": r[6],
+            "toifa": tf.get(r[7]), "hamyon": hm.get(r[8]), "hamyon_id": r[8], "hamyon2": hm.get(r[9]),
+            "summa2": r[10], "izoh": r[11] or "", "manba": r[12]}
+
+
+AMAL_USTUNLARI = "id, sana, vaqt, turi, summa, valyuta, summa_som, toifa_id, hamyon_id, hamyon2_id, summa2, izoh, manba"
+
+
+def _lugatlar(hid):
+    tf = {r[0]: _toifa_json(r) for r in DB.execute(
+        "SELECT id, nomi, turi, belgi, oylik_limit FROM toifalar WHERE hisob_id=?", (hid,))}
+    hm = {r[0]: r[1] for r in DB.execute("SELECT id, nomi FROM hamyonlar WHERE hisob_id=?", (hid,))}
+    return tf, hm
+
+
+def _hamyon_ol(hid, hmid):
+    h = hamyon_qatori(hid, butun(hmid, 0))
+    if not h:
+        raise ApiXato("Hamyon topilmadi")
+    return h
+
+
+def _toifa_ol(hid, tid, turi=None):
+    t = toifa_qatori(hid, butun(tid, 0))
+    if not t or (turi and t[2] != turi):
+        raise ApiXato("Toifa topilmadi")
+    return t
+
+
+def _tolov_qatori(hid, tid):
+    t = DB.execute("SELECT id, nomi, summa, valyuta, kun, toifa_id, hamyon_id, qolgan, faol FROM tolovlar "
+                   "WHERE id=? AND hisob_id=?", (butun(tid, 0), hid)).fetchone()
+    if not t:
+        raise ApiXato("To'lov topilmadi")
+    return t
+
+
+def _tolov_json(hid, t, bugun_=None):
+    """Keyingi to'lov sanasi va shu oy holati bilan."""
+    h = date.fromisoformat(bugun_ or bugun())
+    oy = h.strftime("%Y-%m")
+    holat_ = tolov_holati_ol(t[0], oy)
+    if holat_:
+        keyingi_oy = (h.replace(day=28) + timedelta(days=5)).strftime("%Y-%m")
+        muddat = oy_kuni(keyingi_oy, t[4])
+    else:
+        muddat = oy_kuni(oy, t[4])
+    return {"id": t[0], "nomi": t[1], "summa": t[2], "valyuta": t[3], "kun": t[4], "toifa_id": t[5],
+            "hamyon_id": t[6], "qolgan": t[7], "shu_oy": holat_ or "kutilmoqda", "muddat": muddat,
+            "qoldi_kun": (date.fromisoformat(muddat) - h).days, "oy": oy}
+
+
+def _hamyonlar_json(hid):
+    natija = []
+    for x in hamyonlar(hid):
+        q = hamyon_qoldigi(hid, x[0])
+        natija.append({"id": x[0], "nomi": x[1], "valyuta": x[2], "qoldiq": round(q, 2), "som": somga(q, x[2]),
+                       "asosiy": bool(x[4])})
+    return natija
+
+
+def api_bajar(nom, k, uid, ism):
+    hid = uid
+
+    if nom == "men":
+        r = foydalanuvchi_qatori(uid)
+        usd = kurs("USD")
+        return {"ism": ism or (r[1] if r else ""), "obuna": r[4] if r else None, "bot": BOT_NOMI, "versiya": VERSIYA,
+                "til": sozlama(hid, "til", "uz"), "hisobot_soati": HISOBOT_SOATI, "eslatma_soati": ESLATMA_SOATI,
+                "kurs_usd": usd, "valyutalar": list(VALYUTALAR), "tolov_matni": TOLOV_MATNI,
+                "hamyonlar": _hamyonlar_json(hid),
+                "toifalar": [_toifa_json(t) for t in toifalar(hid)],
+                "sozlamalar": {kk: sozlama(hid, kk, "1") == "1" for kk, _ in SOZLAMALAR_ROYXATI}}
+
+    if nom == "bosh":
+        dan, gacha = oy_chegaralari()
+        h = hisob(hid, dan, gacha)
+        tf, hm = _lugatlar(hid)
+        kunlar = []
+        b = hozir().date()
+        sarflar = dict(DB.execute("SELECT sana, SUM(summa_som) FROM amallar WHERE hisob_id=? AND turi='xarajat' "
+                                  "AND sana>=? GROUP BY sana", (hid, (b - timedelta(days=6)).isoformat())).fetchall())
+        for i in range(6, -1, -1):
+            d = b - timedelta(days=i)
+            kunlar.append({"sana": d.isoformat(), "hafta_kuni": d.weekday(), "xarajat": int(sarflar.get(d.isoformat()) or 0)})
+        toifa_boyicha = []
+        for tid, s in DB.execute("SELECT toifa_id, SUM(summa_som) FROM amallar WHERE hisob_id=? AND turi='xarajat' "
+                                 "AND sana BETWEEN ? AND ? GROUP BY toifa_id ORDER BY SUM(summa_som) DESC",
+                                 (hid, dan, gacha)):
+            t = tf.get(tid) or {"id": None, "nomi": "Toifasiz", "belgi": "📦", "limit": None}
+            toifa_boyicha.append({**t, "summa": int(s or 0)})
+        tolov_list = sorted((_tolov_json(hid, t) for t in tolovlar(hid)), key=lambda x: x["qoldi_kun"])
+        yaqin = [x for x in tolov_list if x["shu_oy"] == "kutilmoqda" and x["qoldi_kun"] <= 7]
+        qarz = qarz_qoldiqlari(hid)
+        menga = sum(somga(x["qoldiq"], x["valyuta"]) or 0 for x in qarz if x["qoldiq"] > 0)
+        mendan = sum(somga(-x["qoldiq"], x["valyuta"]) or 0 for x in qarz if x["qoldiq"] < 0)
+        oxirgi = [_amal_json(r, tf, hm) for r in DB.execute(
+            f"SELECT {AMAL_USTUNLARI} FROM amallar WHERE hisob_id=? ORDER BY sana DESC, id DESC LIMIT 6", (hid,))]
+        hm_list = _hamyonlar_json(hid)
+        return {"oy": joriy_oy(), "kirim": h["kirim"], "xarajat": h["xarajat"], "farq": h["farq"],
+                "bugun": bugungi_xarajat(hid), "kunlar": kunlar, "toifalar": toifa_boyicha,
+                "limitlar": [x for x in limitlar_holati(hid) if x["limit"] and x["foiz"] >= 80],
+                "tolovlar": yaqin, "qarz_menga": menga, "qarz_mendan": mendan, "oxirgi": oxirgi,
+                "hamyonlar": hm_list, "jami_pul": sum(x["som"] or 0 for x in hm_list)}
+
+    if nom == "amallar":
+        oy = str(k.get("oy") or joriy_oy())[:7]
+        if not re.fullmatch(r"\d{4}-\d{2}", oy):
+            raise ApiXato("Oy noto'g'ri")
+        shart, p = "hisob_id=? AND substr(sana,1,7)=?", [hid, oy]
+        if k.get("turi") in ("xarajat", "kirim", "otkazma"):
+            shart += " AND turi=?"
+            p.append(k["turi"])
+        if k.get("toifa_id"):
+            shart += " AND toifa_id=?"
+            p.append(butun(k["toifa_id"], 0))
+        if k.get("hamyon_id"):
+            shart += " AND (hamyon_id=? OR hamyon2_id=?)"
+            p += [butun(k["hamyon_id"], 0)] * 2
+        if k.get("qidiruv"):
+            shart += " AND lower(izoh) LIKE ?"
+            p.append(f"%{kalit_yasa(k['qidiruv'])}%")
+        tf, hm = _lugatlar(hid)
+        offset = max(0, butun(k.get("offset"), 0))
+        qatorlar = DB.execute(f"SELECT {AMAL_USTUNLARI} FROM amallar WHERE {shart} ORDER BY sana DESC, id DESC "
+                              "LIMIT 100 OFFSET ?", p + [offset]).fetchall()
+        jami = dict(DB.execute(f"SELECT turi, COALESCE(SUM(summa_som),0) FROM amallar WHERE {shart} GROUP BY turi",
+                               p).fetchall())
+        soni = DB.execute(f"SELECT COUNT(*) FROM amallar WHERE {shart}", p).fetchone()[0]
+        return {"oy": oy, "amallar": [_amal_json(r, tf, hm) for r in qatorlar], "soni": soni,
+                "xarajat": int(jami.get("xarajat", 0)), "kirim": int(jami.get("kirim", 0))}
+
+    if nom == "amal_qosh":
+        turi = k.get("turi")
+        if turi not in ("xarajat", "kirim"):
+            raise ApiXato("Turi noto'g'ri")
+        summa = _son(k.get("summa"))
+        t = _toifa_ol(hid, k.get("toifa_id"), turi)
+        h = _hamyon_ol(hid, k.get("hamyon_id"))
+        sana = sana_tekshir(k.get("sana"))
+        aid = amal_yoz(hid, turi, summa, h[2], t[0], h[0], str(k.get("izoh") or "")[:200], sana, "ilova")
+        soz = re.findall(r"[a-zа-яёўқғҳ']+", kalit_yasa(k.get("izoh") or ""))
+        if soz and turi == "xarajat":
+            soz_orgat(hid, soz[0], t[0])
+        return {"ok": True, "id": aid, "ogohlantirish": limit_tekshir(hid, t[0], sana) if turi == "xarajat" else None}
+
+    if nom == "amal_ozgartir":
+        a = DB.execute("SELECT id, turi, toifa_id, hamyon_id FROM amallar WHERE id=? AND hisob_id=?",
+                       (butun(k.get("id"), 0), hid)).fetchone()
+        if not a:
+            raise ApiXato("Yozuv topilmadi", 404)
+        if a[1] == "otkazma":
+            raise ApiXato("O'tkazmani o'zgartirib bo'lmaydi — o'chirib, qaytadan yozing")
+        summa = _son(k.get("summa"))
+        t = _toifa_ol(hid, k.get("toifa_id") or a[2], a[1])
+        h = _hamyon_ol(hid, k.get("hamyon_id") or a[3])
+        sana = sana_tekshir(k.get("sana"))
+        DB.execute("UPDATE amallar SET summa=?, valyuta=?, summa_som=?, toifa_id=?, hamyon_id=?, izoh=?, sana=? "
+                   "WHERE id=?", (summa, h[2], somga(summa, h[2]), t[0], h[0], str(k.get("izoh") or "")[:200], sana, a[0]))
+        DB.commit()
+        return {"ok": True}
+
+    if nom == "amal_ochir":
+        r = yozuvni_ochir(hid, "amallar", butun(k.get("id"), 0))
+        if not r["ok"]:
+            raise ApiXato("Yozuv topilmadi", 404)
+        return r
+
+    if nom == "otkazma":
+        a, b = _hamyon_ol(hid, k.get("dan_id")), _hamyon_ol(hid, k.get("ga_id"))
+        if a[0] == b[0]:
+            raise ApiXato("Ikki xil hamyonni tanlang")
+        summa = _son(k.get("summa"))
+        if a[2] == b[2]:
+            summa2 = summa
+        elif k.get("summa2"):
+            summa2 = _son(k.get("summa2"), "Olingan summa")
+        else:
+            ka, kb = kurs(a[2]), kurs(b[2])
+            if not ka or not kb:
+                raise ApiXato("Kurs noma'lum — olingan summani yozing")
+            summa2 = round(summa * ka / kb, 2)
+        aid = amal_yoz(hid, "otkazma", summa, a[2], None, a[0], str(k.get("izoh") or "")[:200], k.get("sana"), "ilova",
+                       hamyon2_id=b[0], summa2=summa2)
+        return {"ok": True, "id": aid}
+
+    if nom == "byudjet":
+        oy = joriy_oy()
+        limit = []
+        for tid, nomi, turi, belgi, lim in toifalar(hid, "xarajat"):
+            limit.append({"id": tid, "nomi": nomi, "belgi": belgi or "🏷", "limit": lim, "sarf": oylik_sarf(hid, tid, oy)})
+        tl = sorted((_tolov_json(hid, t) for t in tolovlar(hid)), key=lambda x: (x["shu_oy"] != "kutilmoqda", x["qoldi_kun"]))
+        return {"oy": oy, "toifalar": limit, "kirim_toifalar": [_toifa_json(t) for t in toifalar(hid, "kirim")],
+                "tolovlar": tl, "oylik_tolov_jami": sum(somga(t[2], t[3]) or 0 for t in tolovlar(hid))}
+
+    if nom == "toifa_saqla":
+        nomi = " ".join(str(k.get("nomi") or "").split())[:40]
+        belgi = (str(k.get("belgi") or "").strip() or "🏷")[:8]
+        lim = butun(str(k.get("limit") or "0").replace(" ", ""), 0)
+        if k.get("id"):
+            t = _toifa_ol(hid, k["id"])
+            if not nomi:
+                nomi = t[1]
+            boshqa = DB.execute("SELECT 1 FROM toifalar WHERE hisob_id=? AND turi=? AND kalit=? AND id<>? AND faol=1",
+                                (hid, t[2], kalit_yasa(nomi), t[0])).fetchone()
+            if boshqa:
+                raise ApiXato("Bunday nomli toifa bor")
+            DB.execute("UPDATE toifalar SET nomi=?, kalit=?, belgi=?, oylik_limit=? WHERE id=?",
+                       (nomi, kalit_yasa(nomi), belgi, lim if lim > 0 else None, t[0]))
+        else:
+            turi = k.get("turi") if k.get("turi") in ("xarajat", "kirim") else "xarajat"
+            if not nomi:
+                raise ApiXato("Toifa nomini yozing")
+            eski = DB.execute("SELECT id, faol FROM toifalar WHERE hisob_id=? AND turi=? AND kalit=?",
+                              (hid, turi, kalit_yasa(nomi))).fetchone()
+            if eski and eski[1]:
+                raise ApiXato("Bunday nomli toifa bor")
+            if eski:
+                DB.execute("UPDATE toifalar SET faol=1, nomi=?, belgi=?, oylik_limit=? WHERE id=?",
+                           (nomi, belgi, lim if lim > 0 else None, eski[0]))
+            else:
+                DB.execute("INSERT INTO toifalar (hisob_id, nomi, kalit, turi, belgi, oylik_limit) VALUES (?,?,?,?,?,?)",
+                           (hid, nomi, kalit_yasa(nomi), turi, belgi, lim if lim > 0 else None))
+        DB.commit()
+        return {"ok": True}
+
+    if nom == "toifa_ochir":
+        t = _toifa_ol(hid, k.get("id"))
+        if kalit_yasa(t[1]) in ("boshqa", "boshqa kirim"):
+            raise ApiXato("«Boshqa» toifasini o'chirib bo'lmaydi")
+        DB.execute("UPDATE toifalar SET faol=0 WHERE id=?", (t[0],))
+        DB.commit()
+        return {"ok": True}
+
+    if nom == "tolov_saqla":
+        nomi = " ".join(str(k.get("nomi") or "").split())[:60]
+        if not nomi:
+            raise ApiXato("To'lov nomini yozing")
+        summa = _son(k.get("summa"))
+        val = str(k.get("valyuta") or "UZS").upper()
+        val = val if val in VALYUTALAR else "UZS"
+        kun = butun(k.get("kun"), 0)
+        if not 1 <= kun <= 31:
+            raise ApiXato("Kun 1 dan 31 gacha bo'lishi kerak")
+        qolgan = butun(k.get("qolgan"), 0) or None
+        tf = _toifa_ol(hid, k["toifa_id"], "xarajat")[0] if k.get("toifa_id") else toifa_taxmin(hid, nomi)[0]
+        hm = _hamyon_ol(hid, k["hamyon_id"])[0] if k.get("hamyon_id") else None
+        if k.get("id"):
+            t = _tolov_qatori(hid, k["id"])
+            DB.execute("UPDATE tolovlar SET nomi=?, kalit=?, summa=?, valyuta=?, kun=?, qolgan=?, toifa_id=?, hamyon_id=?, "
+                       "faol=1 WHERE id=?", (nomi, kalit_yasa(nomi), summa, val, kun, qolgan, tf, hm, t[0]))
+        else:
+            DB.execute("INSERT INTO tolovlar (hisob_id, nomi, kalit, summa, valyuta, kun, toifa_id, hamyon_id, qolgan, qoshilgan) "
+                       "VALUES (?,?,?,?,?,?,?,?,?,?)", (hid, nomi, kalit_yasa(nomi), summa, val, kun, tf, hm, qolgan, bugun()))
+        DB.commit()
+        return {"ok": True}
+
+    if nom == "tolov_ochir":
+        t = _tolov_qatori(hid, k.get("id"))
+        DB.execute("UPDATE tolovlar SET faol=0 WHERE id=?", (t[0],))
+        DB.commit()
+        return {"ok": True}
+
+    if nom == "tolov_tolandi":
+        t = _tolov_qatori(hid, k.get("id"))
+        hm = _hamyon_ol(hid, k["hamyon_id"])[0] if k.get("hamyon_id") else None
+        summa = _son(k["summa"]) if k.get("summa") else None
+        matn, ogoh = tolovni_bajar(hid, t[0], summa=summa, hamyon_id=hm)
+        return {"ok": "allaqachon" not in matn, "matn": matn, "ogohlantirish": ogoh}
+
+    if nom == "tolov_otkaz":
+        t = _tolov_qatori(hid, k.get("id"))
+        DB.execute("INSERT OR IGNORE INTO tolov_holati (tolov_id, oy, holat) VALUES (?,?,'otkazildi')", (t[0], joriy_oy()))
+        DB.commit()
+        return {"ok": True}
+
+    if nom == "qarzlar":
+        r = qarz_qoldiqlari(hid)
+        for x in r:
+            x["kalit"] = kalit_yasa(x["kim"])
+            x["som"] = somga(abs(x["qoldiq"]), x["valyuta"])
+        yopilgan = [{"kim": x[0], "kalit": x[1]} for x in DB.execute(
+            "SELECT (SELECT kim FROM qarzlar q2 WHERE q2.hisob_id=q.hisob_id AND q2.kalit=q.kalit ORDER BY id LIMIT 1), kalit "
+            "FROM qarzlar q WHERE hisob_id=? GROUP BY kalit HAVING ABS(SUM(summa)) < 0.001 ORDER BY MAX(id) DESC LIMIT 20",
+            (hid,))]
+        return {"qarzlar": r, "yopilgan": yopilgan,
+                "menga": sum(x["som"] or 0 for x in r if x["qoldiq"] > 0),
+                "mendan": sum(x["som"] or 0 for x in r if x["qoldiq"] < 0)}
+
+    if nom == "qarz_tarix":
+        kalit = kalit_yasa(k.get("kalit") or "")
+        r = DB.execute("SELECT id, sana, harakat, summa, valyuta, muddat, izoh FROM qarzlar WHERE hisob_id=? AND kalit=? "
+                       "ORDER BY sana DESC, id DESC LIMIT 100", (hid, kalit)).fetchall()
+        return {"tarix": [{"id": x[0], "sana": x[1], "harakat": x[2], "summa": abs(x[3]), "valyuta": x[4],
+                           "muddat": x[5], "izoh": x[6] or ""} for x in r]}
+
+    if nom == "qarz_yoz":
+        kim = " ".join(str(k.get("kim") or "").split())[:60]
+        if not kim:
+            raise ApiXato("Ismni yozing")
+        harakat = k.get("harakat")
+        if harakat not in QARZ_BELGI:
+            raise ApiXato("Harakat noto'g'ri")
+        summa = _son(k.get("summa"))
+        if k.get("hamyon_id"):
+            h = _hamyon_ol(hid, k["hamyon_id"])
+            val = h[2]
+        else:
+            val = str(k.get("valyuta") or "UZS").upper()
+            val = val if val in VALYUTALAR else "UZS"
+            h = hamyon_top(hid, valyuta=val)
+        muddat = sana_tekshir(k["muddat"]) if k.get("muddat") else None
+        DB.execute("INSERT INTO qarzlar (hisob_id, kim, kalit, harakat, summa, valyuta, hamyon_id, muddat, sana, vaqt, izoh) "
+                   "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                   (hid, kim, kalit_yasa(kim), harakat, QARZ_BELGI[harakat] * summa, val, h[0] if h else None, muddat,
+                    sana_tekshir(k.get("sana")), hozir().strftime("%H:%M"), str(k.get("izoh") or "")[:200]))
+        DB.commit()
+        return {"ok": True}
+
+    if nom == "qarz_ochir":
+        r = yozuvni_ochir(hid, "qarzlar", butun(k.get("id"), 0))
+        if not r["ok"]:
+            raise ApiXato("Yozuv topilmadi", 404)
+        return r
+
+    if nom == "hamyon_saqla":
+        nomi = " ".join(str(k.get("nomi") or "").split())[:40]
+        if not nomi:
+            raise ApiXato("Hamyon nomini yozing")
+        if k.get("id"):
+            h = _hamyon_ol(hid, k["id"])
+            if DB.execute("SELECT 1 FROM hamyonlar WHERE hisob_id=? AND kalit=? AND id<>? AND faol=1",
+                          (hid, kalit_yasa(nomi), h[0])).fetchone():
+                raise ApiXato("Bunday nomli hamyon bor")
+            DB.execute("UPDATE hamyonlar SET nomi=?, kalit=? WHERE id=?", (nomi, kalit_yasa(nomi), h[0]))
+        else:
+            val = str(k.get("valyuta") or "UZS").upper()
+            val = val if val in VALYUTALAR else "UZS"
+            eski = DB.execute("SELECT id, faol FROM hamyonlar WHERE hisob_id=? AND kalit=?", (hid, kalit_yasa(nomi))).fetchone()
+            if eski and eski[1]:
+                raise ApiXato("Bunday nomli hamyon bor")
+            if eski:  # o'chirilgan hamyonni qayta ochish: eski harakatlar saqlanadi, qoldiq quyida to'g'rilanadi
+                DB.execute("UPDATE hamyonlar SET faol=1, nomi=?, valyuta=? WHERE id=?", (nomi, val, eski[0]))
+                hmid = eski[0]
+            else:
+                hmid = DB.execute("INSERT INTO hamyonlar (hisob_id, nomi, kalit, valyuta) VALUES (?,?,?,?)",
+                                  (hid, nomi, kalit_yasa(nomi), val)).lastrowid
+            h = hamyon_qatori(hid, hmid)
+            if k.get("qoldiq") in (None, ""):
+                k["qoldiq"] = 0
+        if k.get("qoldiq") not in (None, ""):
+            yangi = _son(k["qoldiq"], "Qoldiq", musbat=False)
+            DB.execute("UPDATE hamyonlar SET boshlangich=boshlangich+? WHERE id=?", (yangi - hamyon_qoldigi(hid, h[0]), h[0]))
+        if k.get("asosiy"):
+            DB.execute("UPDATE hamyonlar SET asosiy=0 WHERE hisob_id=? AND valyuta=?", (hid, h[2]))
+            DB.execute("UPDATE hamyonlar SET asosiy=1 WHERE id=?", (h[0],))
+        DB.commit()
+        return {"ok": True, "id": h[0]}
+
+    if nom == "hamyon_ochir":
+        h = _hamyon_ol(hid, k.get("id"))
+        if h[4]:
+            raise ApiXato("Asosiy hamyonni o'chirib bo'lmaydi — avval boshqasini asosiy qiling")
+        if len(hamyonlar(hid)) <= 1:
+            raise ApiXato("Kamida bitta hamyon qolishi kerak")
+        DB.execute("UPDATE hamyonlar SET faol=0 WHERE id=?", (h[0],))
+        DB.commit()
+        return {"ok": True}
+
+    if nom == "sozlama":
+        kalit = k.get("kalit")
+        if kalit == "til":
+            sozlama_yoz(hid, "til", "ru" if k.get("qiymat") == "ru" else "uz")
+        elif kalit in dict(SOZLAMALAR_ROYXATI):
+            sozlama_yoz(hid, kalit, "1" if k.get("qiymat") else "0")
+        else:
+            raise ApiXato("Noma'lum sozlama")
+        return {"ok": True}
+
+    if nom == "excel":
+        dan, gacha = oy_chegaralari(str(k.get("oy") or ""))
+        excel_yuborish(hid, dan, gacha)
+        return {"ok": True}
+
+    raise ApiXato("Noma'lum so'rov", 404)
+
+
+class IlovaServer(BaseHTTPRequestHandler):
+    server_version = "ShaxsiyHisobchi"
+
+    def log_message(self, *a):
+        pass
+
+    def _yubor(self, kod, tana, turi="application/json; charset=utf-8"):
+        if isinstance(tana, (dict, list)):
+            tana = json.dumps(tana, ensure_ascii=False).encode("utf-8")
+        self.send_response(kod)
+        self.send_header("Content-Type", turi)
+        self.send_header("Content-Length", str(len(tana)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(tana)
+
+    def do_GET(self):
+        yol = urlparse(self.path).path
+        if yol in ("/", "/health"):
+            return self._yubor(200, {"ok": True, "bot": BOT_NOMI, "versiya": VERSIYA})
+        if yol in ("/app", "/app/"):
+            try:
+                with open(ILOVA_FAYLI, "rb") as f:
+                    return self._yubor(200, f.read(), "text/html; charset=utf-8")
+            except OSError:
+                return self._yubor(404, {"xato": "webapp/index.html topilmadi"})
+        self._yubor(404, {"xato": "topilmadi"})
+
+    def do_POST(self):
+        yol = urlparse(self.path).path
+        if not yol.startswith("/api/"):
+            return self._yubor(404, {"xato": "topilmadi"})
+        uzunlik = butun(self.headers.get("Content-Length"), 0)
+        if uzunlik > 1024 * 1024:
+            return self._yubor(413, {"xato": "So'rov juda katta"})
+        try:
+            k = json.loads(self.rfile.read(uzunlik).decode("utf-8") or "{}") if uzunlik else {}
+        except ValueError:
+            return self._yubor(400, {"xato": "Noto'g'ri so'rov"})
+        user = initdata_tekshir(self.headers.get("X-Init-Data", ""))
+        if not user and DEV_USER and self.headers.get("X-Dev-User"):
+            user = {"id": butun(self.headers.get("X-Dev-User"), 0), "first_name": "Sinov"}
+        if not user or not user.get("id"):
+            return self._yubor(401, {"xato": "Ilovani Telegram ichidan oching"})
+        uid = int(user["id"])
+        ism = user.get("first_name") or ""
+        h = holat(uid)
+        if h == "yoq":  # botga /start yozmay turib ilovani ochgan bo'lsa ham ro'yxatdan o'tkazamiz
+            royxatdan_otkaz(uid, ism, user.get("username") or "")
+            if ADMINLAR:
+                admin_xabar(f"🆕 Yangi foydalanuvchi (ilova orqali): {ism} (ID: {uid})")
+            h = "ok"
+        if h != "ok":
+            return self._yubor(403, {"xato": "Obuna muddati tugagan" if h == "muddat" else "Hisob o'chirilgan",
+                                     "sabab": h, "id": uid, "tolov_matni": TOLOV_MATNI})
+        try:
+            with _foydalanuvchi_qulfi(uid):
+                natija = api_bajar(yol[5:], k if isinstance(k, dict) else {}, uid, ism)
+            self._yubor(200, natija)
+        except ApiXato as e:
+            self._yubor(e.kod, {"xato": str(e)})
+        except Exception as e:
+            traceback.print_exc()
+            self._yubor(500, {"xato": f"Server xatosi: {e}"})
+
+
+_QULFLAR = {}
+_QULFLAR_QULFI = threading.Lock()
+
+
+def _foydalanuvchi_qulfi(uid):
+    """Bitta foydalanuvchining ilova va bot orqali bir vaqtda yozishlari aralashib ketmasligi uchun."""
+    with _QULFLAR_QULFI:
+        return _QULFLAR.setdefault(uid, threading.Lock())
+
+
+class _KopOqimliServer(HTTPServer):
+    """Har bir so'rov alohida oqimda: bir odamning sekin interneti boshqalarni kuttirmaydi."""
+    daemon_threads = True
+
+    def process_request(self, request, client_address):
+        threading.Thread(target=self._ishla, args=(request, client_address), daemon=True).start()
+
+    def _ishla(self, request, client_address):
+        try:
+            self.finish_request(request, client_address)
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            self.shutdown_request(request)
+
+
+def veb_server_ishga_tushir(port):
+    server = _KopOqimliServer(("0.0.0.0", port), IlovaServer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"   🌐 Mini App: {WEBAPP_URL + '/app' if WEBAPP_URL else f'http://localhost:{port}/app'}")
+    return server
+
+
+def ilova_tugmasi(uid, matn="📱 Ilovani ochish uchun tugmani bosing:"):
+    if not WEBAPP_URL:
+        return yubor(uid, "Ilova hali ulanmagan: serverda domen yaratilgach paydo bo'ladi.")
+    yubor(uid, matn, [[{"text": "📱 Ilovani ochish", "web_app": {"url": WEBAPP_URL + "/app"}}]])
+
+
 # ───────────────────────── Telegram ─────────────────────────
 
 def tg(metod, kutish=60, **params):
@@ -1788,6 +2335,7 @@ Buyruqlar:
 /tolovlar — majburiy to'lovlar
 /excel — shu oy Excel fayli
 /sozlamalar — eslatmalarni yoqish/o'chirish
+/app — 📱 ilova (grafiklar, tarix, byudjet)
 /yordam — shu yo'riqnoma
 
 Har kuni soat {soat}:00 da kunlik hisobotni o'zim yuboraman."""
@@ -2045,6 +2593,8 @@ def xabarni_ishla(xabar):
 
     if matn.startswith("/"):
         b = matn.split()[0].lower().split("@")[0]
+        if b in ("/app", "/ilova"):
+            return ilova_tugmasi(uid)
         if b in ("/start", "/yordam", "/help"):
             r = foydalanuvchi_qatori(uid)
             t = YORDAM.format(soat=HISOBOT_SOATI) + (f"\n\nObuna: {r[4]} gacha." if r and r[4] else "")
@@ -2314,21 +2864,6 @@ class Navbat:
                     traceback.print_exc()
 
 
-# ───────────────────────── Server holati (Railway uchun) ─────────────────────────
-
-class HolatServer(BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
-
-    def do_GET(self):
-        tana = json.dumps({"ok": True, "bot": BOT_NOMI, "versiya": VERSIYA}).encode()
-        self.send_response(200 if urlparse(self.path).path in ("/", "/health") else 404)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(tana)))
-        self.end_headers()
-        self.wfile.write(tana)
-
-
 # ───────────────────────── Asosiy sikl ─────────────────────────
 
 def main():
@@ -2348,18 +2883,27 @@ def main():
             {"command": "tolovlar", "description": "Majburiy to'lovlar"},
             {"command": "excel", "description": "Excel hisobot"},
             {"command": "sozlamalar", "description": "Eslatmalar sozlamasi"},
+            {"command": "app", "description": "📱 Ilovani ochish"},
             {"command": "yordam", "description": "Yo'riqnoma"},
         ])
     except Exception:
         pass
-    if PORT:
-        server = HTTPServer(("0.0.0.0", PORT), HolatServer)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = PORT or butun(os.environ.get("WEB_PORT"), 0) or (8080 if os.environ.get("RAILWAY_ENVIRONMENT") else 0)
+    if port:
+        veb_server_ishga_tushir(port)
+    if WEBAPP_URL:
+        try:
+            tg("setChatMenuButton", menu_button={"type": "web_app", "text": "Ilova",
+                                                 "web_app": {"url": WEBAPP_URL + "/app"}})
+        except Exception as e:
+            print(f"   Menyu tugmasini o'rnatib bo'lmadi: {e}")
     hajmsiz = SERVERDA and not (S.get("DATA_DIR") or os.environ.get("RAILWAY_VOLUME_MOUNT_PATH"))
     if hajmsiz:
         print("   ⚠️⚠️  DIQQAT: serverda doimiy disk (Volume) ulanmagan! Har yangilanishda baza O'CHIB KETADI.")
     if SERVERDA:
         admin_xabar(f"🚀 {BOT_NOMI} serverda ishga tushdi (versiya {VERSIYA})."
+                    + ("\n📱 Ilova tayyor: pastdagi «Ilova» tugmasini bosing." if WEBAPP_URL else
+                       "\n📱 Ilova uchun Railway'da domen yarating (Settings → Networking → Generate Domain).")
                     + ("\n\n⚠️ DIQQAT: doimiy disk (Volume) ulanmagan — yangilanishda ma'lumotlar o'chib ketadi! "
                        "Railway'da Volume qo'shing." if hajmsiz else ""))
     print(f"✅ {BOT_NOMI} ishga tushdi: @{men['username']}  (versiya {VERSIYA})")
