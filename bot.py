@@ -18,6 +18,7 @@ Imkoniyatlar:
   • Kunlik hisobot, haftalik tahlil, Excel
   • Bepul sinov muddati, obuna, admin buyruqlari, kunlik zaxira nusxa
 1.1: Telegram Mini App (webapp/index.html): bosh sahifa, tarix, byudjet, qarzlar, hamyonlar
+1.2: Obuna to'lovi (karta + chek, admin tasdiqlaydi), tariflar, promokodlar
 """
 import base64
 import calendar
@@ -46,7 +47,7 @@ try:
 except Exception:
     pass
 
-VERSIYA = "1.1.1"
+VERSIYA = "1.2.1"
 PAPKA = os.path.dirname(os.path.abspath(__file__))
 TZ = timezone(timedelta(hours=5))  # O'zbekiston vaqti (UTC+5)
 HAFTA = ["dushanba", "seshanba", "chorshanba", "payshanba", "juma", "shanba", "yakshanba"]
@@ -62,7 +63,7 @@ def toxta(xabar):
 
 SOZLAMA_KALITLARI = ("TELEGRAM_TOKEN", "CLAUDE_API_KEY", "ADMIN_ID", "MODEL", "BOT_NOMI", "HISOBOT_SOATI",
                      "ESLATMA_SOATI", "SINOV_KUNI", "OBUNA_KUNI", "TOLOV_MATNI", "DATA_DIR", "ZAXIRA", "PARALLEL",
-                     "WEBAPP_URL")
+                     "WEBAPP_URL", "KARTA_RAQAM", "KARTA_EGASI", "ALOQA", "NARX_1OY", "NARX_3OY", "NARX_1YIL")
 
 
 def sozlamalarni_oqi():
@@ -103,7 +104,7 @@ HISOBOT_SOATI = butun(S.get("HISOBOT_SOATI"), 21)
 ESLATMA_SOATI = butun(S.get("ESLATMA_SOATI"), 9)
 SINOV_KUNI = butun(S.get("SINOV_KUNI"), 14)
 OBUNA_KUNI = butun(S.get("OBUNA_KUNI"), 30)
-TOLOV_MATNI = S.get("TOLOV_MATNI") or "Obunani uzaytirish uchun administrator bilan bog'laning."
+TOLOV_MATNI = S.get("TOLOV_MATNI") or ""  # ixtiyoriy qo'shimcha matn (obuna tugaganda ko'rsatiladi)
 ZAXIRA = (S.get("ZAXIRA") or "1") != "0"
 PARALLEL = max(1, butun(S.get("PARALLEL"), 8))
 SERVERDA = bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("PORT"))
@@ -1773,6 +1774,8 @@ def _hamyonlar_json(hid):
 
 def api_bajar(nom, k, uid, ism):
     hid = uid
+    if nom in TOLOV_API:
+        return tolov_api(nom, k, uid, ism)
 
     if nom == "men":
         r = foydalanuvchi_qatori(uid)
@@ -1780,6 +1783,7 @@ def api_bajar(nom, k, uid, ism):
         return {"ism": ism or (r[1] if r else ""), "obuna": r[4] if r else None, "bot": BOT_NOMI, "versiya": VERSIYA,
                 "til": sozlama(hid, "til", "uz"), "hisobot_soati": HISOBOT_SOATI, "eslatma_soati": ESLATMA_SOATI,
                 "kurs_usd": usd, "valyutalar": list(VALYUTALAR), "tolov_matni": TOLOV_MATNI,
+                "tolov_bor": bool(KARTA_RAQAM),
                 "hamyonlar": _hamyonlar_json(hid),
                 "toifalar": [_toifa_json(t) for t in toifalar(hid)],
                 "sozlamalar": {kk: sozlama(hid, kk, "1") == "1" for kk, _ in SOZLAMALAR_ROYXATI}}
@@ -2131,7 +2135,7 @@ class IlovaServer(BaseHTTPRequestHandler):
         if not yol.startswith("/api/"):
             return self._yubor(404, {"xato": "topilmadi"})
         uzunlik = butun(self.headers.get("Content-Length"), 0)
-        if uzunlik > 1024 * 1024:
+        if uzunlik > (9 * 1024 * 1024 if yol == "/api/tolov_yubor" else 1024 * 1024):
             return self._yubor(413, {"xato": "So'rov juda katta"})
         try:
             k = json.loads(self.rfile.read(uzunlik).decode("utf-8") or "{}") if uzunlik else {}
@@ -2146,11 +2150,15 @@ class IlovaServer(BaseHTTPRequestHandler):
         ism = user.get("first_name") or ""
         h = holat(uid)
         if h == "yoq":  # botga /start yozmay turib ilovani ochgan bo'lsa ham ro'yxatdan o'tkazamiz
-            royxatdan_otkaz(uid, ism, user.get("username") or "")
+            try:
+                royxatdan_otkaz(uid, ism, user.get("username") or "")
+            except Exception as e:
+                tranzaksiyani_yop()
+                return self._yubor(503, {"xato": f"Server band, qayta urinib ko'ring ({e})"})
             if ADMINLAR:
                 admin_xabar(f"🆕 Yangi foydalanuvchi (ilova orqali): {ism} (ID: {uid})")
             h = "ok"
-        if h != "ok":
+        if h != "ok" and not (h == "muddat" and yol[5:] in TOLOV_API):
             return self._yubor(403, {"xato": "Obuna muddati tugagan" if h == "muddat" else "Hisob o'chirilgan",
                                      "sabab": h, "id": uid, "tolov_matni": TOLOV_MATNI})
         try:
@@ -2205,6 +2213,498 @@ def ilova_tugmasi(uid, matn="📱 Ilovani ochish uchun tugmani bosing:"):
     yubor(uid, matn, [[{"text": "📱 Ilovani ochish", "web_app": {"url": WEBAPP_URL + "/app"}}]])
 
 
+# ───────────────────────── Obuna to'lovi (karta orqali) va promokodlar ─────────────────────────
+
+KARTA_RAQAM = re.sub(r"\D", "", S.get("KARTA_RAQAM", ""))
+KARTA_EGASI = S.get("KARTA_EGASI", "")
+ALOQA = S.get("ALOQA", "")  # masalan: @admin_username — rad etilganda foydalanuvchiga ko'rsatiladi
+TARIFLAR = {
+    "1oy": {"nomi": "1 oy", "kun": 30, "narx": butun(S.get("NARX_1OY"), 19900)},
+    "3oy": {"nomi": "3 oy", "kun": 90, "narx": butun(S.get("NARX_3OY"), 49900)},
+    "1yil": {"nomi": "1 yil", "kun": 365, "narx": butun(S.get("NARX_1YIL"), 149000)},
+}
+
+TOLOV_SXEMA = """
+CREATE TABLE IF NOT EXISTS tolov_sorovlari (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id   INTEGER NOT NULL,
+    tarif     TEXT NOT NULL,
+    kun       INTEGER NOT NULL,
+    narx      INTEGER NOT NULL,     -- chegirmasiz narx
+    summa     INTEGER NOT NULL,     -- to'lanishi kerak bo'lgan summa
+    promo     TEXT,
+    holat     TEXT NOT NULL DEFAULT 'kutilmoqda',   -- kutilmoqda / tasdiqlandi / rad / bekor
+    sana      TEXT NOT NULL,
+    vaqt      TEXT NOT NULL,
+    chek      TEXT,                 -- Telegram file_id
+    admin_id  INTEGER,
+    hal_vaqti TEXT
+);
+CREATE TABLE IF NOT EXISTS promokodlar (
+    kod       TEXT PRIMARY KEY,
+    turi      TEXT NOT NULL,        -- foiz / kun
+    qiymat    INTEGER NOT NULL,
+    limit_soni INTEGER,             -- necha marta ishlatish mumkin (NULL = cheksiz)
+    muddat    TEXT,                 -- shu sanagacha amal qiladi (NULL = muddatsiz)
+    faol      INTEGER DEFAULT 1,
+    yaratilgan TEXT
+);
+CREATE TABLE IF NOT EXISTS promo_ishlatish (
+    kod       TEXT NOT NULL,
+    user_id   INTEGER NOT NULL,
+    sorov_id  INTEGER,
+    sana      TEXT NOT NULL,
+    PRIMARY KEY (kod, user_id)
+);
+CREATE INDEX IF NOT EXISTS i_sorov ON tolov_sorovlari(user_id, holat);
+"""
+DB.executescript(TOLOV_SXEMA)
+DB.commit()
+
+
+def karta_korinishi(raqam=None):
+    r = raqam if raqam is not None else KARTA_RAQAM
+    return " ".join(r[i:i + 4] for i in range(0, len(r), 4))
+
+
+def _promo_qatori(kod):
+    return DB.execute("SELECT kod, turi, qiymat, limit_soni, muddat, faol FROM promokodlar WHERE kod=?",
+                      (kod,)).fetchone()
+
+
+def promo_tekshir(kod, uid):
+    """Kodni tekshiradi. Qaytaradi: (qator, None) yoki (None, xato matni)."""
+    kod = re.sub(r"\s", "", str(kod or "")).upper()
+    if not kod:
+        return None, "Promokodni yozing"
+    p = _promo_qatori(kod)
+    if not p or not p[5]:
+        return None, "Bunday promokod yo'q"
+    if p[4] and p[4] < bugun():
+        return None, "Promokod muddati tugagan"
+    if DB.execute("SELECT 1 FROM promo_ishlatish WHERE kod=? AND user_id=?", (kod, uid)).fetchone():
+        return None, "Siz bu promokodni ishlatib bo'lgansiz"
+    if p[3] is not None:
+        soni = DB.execute("SELECT COUNT(*) FROM promo_ishlatish WHERE kod=?", (kod,)).fetchone()[0]
+        if soni >= p[3]:
+            return None, "Promokod limiti tugagan"
+    return p, None
+
+
+def narx_hisobla(tarif, kod, uid):
+    t = TARIFLAR.get(tarif)
+    if not t:
+        raise ApiXato("Tarif noto'g'ri")
+    natija = {"tarif": tarif, "nomi": t["nomi"], "kun": t["kun"], "narx": t["narx"], "summa": t["narx"],
+              "chegirma": 0, "promo": None}
+    if kod:
+        p, xato = promo_tekshir(kod, uid)
+        if xato:
+            raise ApiXato(xato)
+        if p[1] != "foiz":
+            raise ApiXato("Bu sovg'a kodi — uni «Qo'llash» tugmasi bilan faollashtiring")
+        chegirma = int(round(t["narx"] * p[2] / 100 / 100.0)) * 100  # yuzlikkacha yaxlitlanadi
+        natija.update(summa=max(0, t["narx"] - chegirma), chegirma=chegirma, promo=p[0], foiz=p[2])
+    return natija
+
+
+def obunani_uzaytir(uid, kun):
+    r = foydalanuvchi_qatori(uid)
+    boshlanish = max(hozir().date(), date.fromisoformat(r[4]) if r and r[4] else hozir().date())
+    tugash = (boshlanish + timedelta(days=kun)).isoformat()
+    DB.execute("UPDATE foydalanuvchilar SET tugash=?, faol=1 WHERE user_id=?", (tugash, uid))
+    DB.commit()
+    return tugash
+
+
+def rasm_yubor(chat_id, baytlar, izoh="", tugmalar=None):
+    """Rasmni yuboradi va Telegram file_id ni qaytaradi (yoki None)."""
+    chegara = "----shaxsiy" + str(int(time.time() * 1000))
+    maydonlar = [("chat_id", str(chat_id)), ("caption", izoh[:1000])]
+    if tugmalar:
+        maydonlar.append(("reply_markup", json.dumps({"inline_keyboard": tugmalar}, ensure_ascii=False)))
+    qismlar = [f'--{chegara}\r\nContent-Disposition: form-data; name="{n}"\r\n\r\n'.encode() + v.encode("utf-8") + b"\r\n"
+               for n, v in maydonlar if v]
+    qismlar.append(f'--{chegara}\r\nContent-Disposition: form-data; name="photo"; filename="chek.jpg"\r\n'
+                   "Content-Type: image/jpeg\r\n\r\n".encode() + baytlar + b"\r\n")
+    qismlar.append(f"--{chegara}--\r\n".encode())
+    so = urllib.request.Request(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto", data=b"".join(qismlar),
+                                headers={"Content-Type": f"multipart/form-data; boundary={chegara}"})
+    try:
+        with urllib.request.urlopen(so, timeout=60) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        return d["result"]["photo"][-1]["file_id"]
+    except Exception as e:
+        print(f"Rasm yuborilmadi ({chat_id}): {e}")
+        return None
+
+
+def _kutilayotgan(uid):
+    return DB.execute("SELECT id, tarif, summa, promo, sana, vaqt FROM tolov_sorovlari WHERE user_id=? "
+                      "AND holat='kutilmoqda' ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
+
+
+def obuna_holati(uid):
+    r = foydalanuvchi_qatori(uid)
+    tugash = r[4] if r else None
+    k = _kutilayotgan(uid)
+    oxirgi = DB.execute("SELECT holat, hal_vaqti FROM tolov_sorovlari WHERE user_id=? AND holat IN ('tasdiqlandi','rad') "
+                        "ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
+    return {
+        "tugash": tugash,
+        "qoldi_kun": (date.fromisoformat(tugash) - hozir().date()).days if tugash else None,
+        "faol": holat(uid) == "ok",
+        "tariflar": [{"id": k_, **v, "oyiga": v["narx"] * 30 // v["kun"]} for k_, v in TARIFLAR.items()],
+        "karta": karta_korinishi(), "karta_egasi": KARTA_EGASI, "aloqa": ALOQA,
+        "kutilmoqda": {"id": k[0], "tarif": TARIFLAR.get(k[1], {}).get("nomi", k[1]), "summa": k[2], "promo": k[3],
+                       "vaqt": f"{k[4]} {k[5]}"} if k else None,
+        "oxirgi_natija": {"holat": oxirgi[0], "vaqt": oxirgi[1]} if oxirgi else None,
+    }
+
+
+TOLOV_API = {"obuna", "narx", "promo_qollash", "tolov_yubor", "tolov_bekor"}
+
+
+def tolov_api(nom, k, uid, ism):
+    if nom == "obuna":
+        return obuna_holati(uid)
+
+    if nom == "narx":
+        return narx_hisobla(k.get("tarif"), k.get("promo"), uid)
+
+    if nom == "promo_qollash":  # sovg'a kodi: to'lovsiz kun qo'shadi
+        p, xato = promo_tekshir(k.get("promo"), uid)
+        if xato:
+            raise ApiXato(xato)
+        if p[1] != "kun":
+            return {"ok": True, "turi": "foiz", "foiz": p[2], "kod": p[0]}
+        try:
+            DB.execute("INSERT INTO promo_ishlatish (kod, user_id, sana) VALUES (?,?,?)", (p[0], uid, bugun()))
+        except sqlite3.IntegrityError:
+            raise ApiXato("Siz bu promokodni ishlatib bo'lgansiz")
+        tugash = obunani_uzaytir(uid, p[2])
+        admin_xabar(f"🎁 Promokod {p[0]} ishlatildi: {ism} ({uid}) — +{p[2]} kun, {tugash} gacha")
+        return {"ok": True, "turi": "kun", "kun": p[2], "tugash": tugash}
+
+    if nom == "tolov_yubor":
+        if not KARTA_RAQAM:
+            raise ApiXato("To'lov hali sozlanmagan. Administrator bilan bog'laning.")
+        if _kutilayotgan(uid):
+            raise ApiXato("Avvalgi to'lovingiz hali tekshirilmoqda. Tasdiqlanishini kuting.")
+        rasm = str(k.get("rasm") or "")
+        if "," in rasm[:100]:
+            rasm = rasm.split(",", 1)[1]
+        try:
+            baytlar = base64.b64decode(rasm, validate=True)
+        except Exception:
+            raise ApiXato("Chek rasmi o'qilmadi, qaytadan yuklang")
+        if len(baytlar) < 1000:
+            raise ApiXato("Chek rasmini yuklang")
+        if len(baytlar) > 6 * 1024 * 1024:
+            raise ApiXato("Rasm juda katta")
+        return {"ok": True, "id": tolov_sorov_yarat(uid, ism, k.get("tarif"), k.get("promo"), baytlar)}
+
+    if nom == "tolov_bekor":
+        return tolov_bekor_qil(uid)
+
+    raise ApiXato("Noma'lum so'rov", 404)
+
+
+def tolov_sorov_yarat(uid, ism, tarif, promo, baytlar):
+    """Chekni saqlaydi va adminlarga tasdiqlash tugmalari bilan yuboradi. Qaytaradi: so'rov raqami."""
+    if not KARTA_RAQAM:
+        raise ApiXato("To'lov hali sozlanmagan. Administrator bilan bog'laning.")
+    if _kutilayotgan(uid):
+        raise ApiXato("Avvalgi to'lovingiz hali tekshirilmoqda. Tasdiqlanishini kuting.")
+    n = narx_hisobla(tarif, promo, uid)
+    cur = DB.execute("INSERT INTO tolov_sorovlari (user_id, tarif, kun, narx, summa, promo, sana, vaqt) "
+                     "VALUES (?,?,?,?,?,?,?,?)", (uid, n["tarif"], n["kun"], n["narx"], n["summa"], n["promo"],
+                                                  bugun(), hozir().strftime("%H:%M")))
+    sid = cur.lastrowid
+    if n["promo"]:
+        DB.execute("INSERT OR IGNORE INTO promo_ishlatish (kod, user_id, sorov_id, sana) VALUES (?,?,?,?)",
+                   (n["promo"], uid, sid, bugun()))
+    DB.commit()
+    r = foydalanuvchi_qatori(uid)
+    izoh = (f"💳 Yangi to'lov #{sid}\n\n👤 {r[1] if r else ism}" + (f" @{r[2]}" if r and r[2] else "") + f"\n🆔 {uid}\n"
+            f"📦 Tarif: {n['nomi']} ({n['kun']} kun)\n💰 Summa: {pul(n['summa'])}"
+            + (f"\n🏷 Promokod: {n['promo']} (−{n['foiz']}%, asl narx {pul(n['narx'])})" if n["promo"] else "")
+            + f"\nObuna hozir: {r[4] if r else '—'} gacha\n\nKartangizga shu summa tushganini tekshirib, tasdiqlang.")
+    tugmalar = [[{"text": "✅ Tasdiqlash", "callback_data": f"ok:{sid}"},
+                 {"text": "❌ Rad etish", "callback_data": f"rad:{sid}"}]]
+    file_id = None
+    for a in ADMINLAR:
+        f = rasm_yubor(a, baytlar, izoh, tugmalar)
+        file_id = file_id or f
+    if file_id:
+        DB.execute("UPDATE tolov_sorovlari SET chek=? WHERE id=?", (file_id, sid))
+        DB.commit()
+    return sid
+
+
+def tolov_bekor_qil(uid):
+    k_ = _kutilayotgan(uid)
+    if not k_:
+        raise ApiXato("Kutilayotgan to'lov yo'q")
+    DB.execute("UPDATE tolov_sorovlari SET holat='bekor', hal_vaqti=? WHERE id=?",
+               (hozir().strftime("%Y-%m-%d %H:%M"), k_[0]))
+    DB.execute("DELETE FROM promo_ishlatish WHERE sorov_id=?", (k_[0],))
+    DB.commit()
+    admin_xabar(f"↩️ To'lov #{k_[0]} foydalanuvchi tomonidan bekor qilindi ({uid}).")
+    return {"ok": True}
+
+
+def tolov_qarori(admin_id, sid, tasdiq):
+    """Admin tugmasi: to'lovni tasdiqlaydi yoki rad etadi. Qaytaradi: (tugma javobi, yangi izoh yoki None)."""
+    s = DB.execute("SELECT id, user_id, tarif, kun, summa, promo, holat FROM tolov_sorovlari WHERE id=?",
+                   (sid,)).fetchone()
+    if not s:
+        return "To'lov topilmadi", None
+    if s[6] != "kutilmoqda":
+        nomlar = {"tasdiqlandi": "tasdiqlangan", "rad": "rad etilgan", "bekor": "foydalanuvchi bekor qilgan"}
+        return f"Bu to'lov allaqachon {nomlar.get(s[6], s[6])}", None
+    vaqt = hozir().strftime("%Y-%m-%d %H:%M")
+    if tasdiq:
+        tugash = obunani_uzaytir(s[1], s[3])
+        DB.execute("UPDATE tolov_sorovlari SET holat='tasdiqlandi', admin_id=?, hal_vaqti=? WHERE id=?",
+                   (admin_id, vaqt, sid))
+        DB.commit()
+        yubor(s[1], f"✅ To'lovingiz tasdiqlandi! Rahmat 🙏\n\nObuna {tugash} gacha uzaytirildi.")
+        return "Tasdiqlandi", f"\n\n✅ TASDIQLANDI ({vaqt}). Obuna {tugash} gacha."
+    DB.execute("UPDATE tolov_sorovlari SET holat='rad', admin_id=?, hal_vaqti=? WHERE id=?", (admin_id, vaqt, sid))
+    DB.execute("DELETE FROM promo_ishlatish WHERE sorov_id=?", (sid,))  # promokod qayta ishlatilishi mumkin
+    DB.commit()
+    yubor(s[1], "❌ To'lovingiz tasdiqlanmadi: kartaga mos summa tushmagan yoki chek noaniq.\n\n"
+                + (f"Savol bo'lsa: {ALOQA}" if ALOQA else "Savol bo'lsa, administratorga yozing.")
+                + "\nTo'g'ri chekni ilova orqali qaytadan yuborishingiz mumkin.")
+    return "Rad etildi", f"\n\n❌ RAD ETILDI ({vaqt})"
+
+
+def promo_buyruq(matn):
+    """/promo KOD 20% [limit] [YYYY-MM-DD] | /promo KOD 7kun [limit] [sana] | /promolar | /promo_ochir KOD"""
+    q = matn.split()
+    b = q[0].lower().split("@")[0]
+    if b == "/promolar":
+        r = DB.execute("SELECT kod, turi, qiymat, limit_soni, muddat, faol FROM promokodlar ORDER BY faol DESC, yaratilgan DESC")
+        qatorlar = []
+        for kod, turi, qiymat, lim, muddat, faol in r.fetchall():
+            ishlatildi = DB.execute("SELECT COUNT(*) FROM promo_ishlatish WHERE kod=?", (kod,)).fetchone()[0]
+            tolandi = DB.execute("SELECT COUNT(*), COALESCE(SUM(summa),0) FROM tolov_sorovlari WHERE promo=? "
+                                 "AND holat='tasdiqlandi'", (kod,)).fetchone()
+            belgi = "✅" if faol and not (muddat and muddat < bugun()) and not (lim is not None and ishlatildi >= lim) else "⛔"
+            qatorlar.append(f"{belgi} {kod} — {'−' + str(qiymat) + '%' if turi == 'foiz' else '+' + str(qiymat) + ' kun'}"
+                            f"\n    ishlatildi: {ishlatildi}{'/' + str(lim) if lim is not None else ''}"
+                            + (f", to'lov: {tolandi[0]} ta, {pul(tolandi[1])}" if turi == "foiz" else "")
+                            + (f", {muddat} gacha" if muddat else ""))
+        return "🏷 Promokodlar:\n\n" + "\n".join(qatorlar) if qatorlar else \
+            "Promokod yo'q. Yaratish: /promo YANGI20 20% 100 2026-12-31"
+    if b == "/promo_ochir":
+        if len(q) < 2:
+            return "Foydalanish: /promo_ochir KOD"
+        cur = DB.execute("UPDATE promokodlar SET faol=0 WHERE kod=?", (q[1].upper(),))
+        DB.commit()
+        return f"⛔ {q[1].upper()} o'chirildi." if cur.rowcount else "Bunday promokod yo'q."
+    # /promo
+    yordam = ("Foydalanish:\n/promo KOD 20% [necha_marta] [YYYY-MM-DD]\n/promo KOD 7kun [necha_marta] [YYYY-MM-DD]\n\n"
+              "Misollar:\n/promo YANGI20 20% 100 2026-12-31\n/promo AKMAL15 15%\n/promo SOVGA7 7kun 50")
+    if len(q) < 3:
+        return yordam
+    kod = q[1].upper()
+    if not re.fullmatch(r"[A-Z0-9_]{3,20}", kod):
+        return "Kod 3–20 ta lotin harfi yoki raqamdan iborat bo'lsin (masalan: YANGI20)."
+    m = re.fullmatch(r"(\d+)\s*(%|kun)", q[2].lower())
+    if not m:
+        return yordam
+    qiymat, turi = int(m.group(1)), ("foiz" if m.group(2) == "%" else "kun")
+    if turi == "foiz" and not 1 <= qiymat <= 100:
+        return "Chegirma 1% dan 100% gacha bo'lishi kerak."
+    if turi == "kun" and not 1 <= qiymat <= 366:
+        return "Kunlar 1 dan 366 gacha bo'lishi kerak."
+    lim, muddat = None, None
+    for x in q[3:]:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", x):
+            muddat = x
+        elif x.isdigit():
+            lim = int(x)
+    DB.execute("INSERT INTO promokodlar (kod, turi, qiymat, limit_soni, muddat, faol, yaratilgan) VALUES (?,?,?,?,?,1,?) "
+               "ON CONFLICT(kod) DO UPDATE SET turi=excluded.turi, qiymat=excluded.qiymat, limit_soni=excluded.limit_soni, "
+               "muddat=excluded.muddat, faol=1", (kod, turi, qiymat, lim, muddat, bugun()))
+    DB.commit()
+    return (f"✅ Promokod yaratildi: {kod}\n"
+            + (f"Chegirma: {qiymat}%" if turi == "foiz" else f"Sovg'a: +{qiymat} kun bepul")
+            + f"\nNecha marta: {lim if lim is not None else 'cheksiz'}\nMuddat: {muddat or 'muddatsiz'}"
+            + "\n\nFoydalanuvchi uni ilovada: Profil → Obuna → Promokod maydoniga yozadi.")
+
+
+def kutilayotganlar_matni():
+    r = DB.execute("SELECT s.id, s.user_id, f.ism, s.tarif, s.summa, s.promo, s.sana, s.vaqt FROM tolov_sorovlari s "
+                   "LEFT JOIN foydalanuvchilar f ON f.user_id=s.user_id WHERE s.holat='kutilmoqda' ORDER BY s.id").fetchall()
+    if not r:
+        return "Tekshirilmagan to'lov yo'q ✅", None
+    q = [f"⏳ Tekshirilmagan to'lovlar: {len(r)} ta", ""]
+    tugmalar = []
+    for sid, uid, ism, tarif, summa, promo, sana, vaqt in r[:20]:
+        q.append(f"#{sid} {ism or uid} — {TARIFLAR.get(tarif, {}).get('nomi', tarif)}, {pul(summa)}"
+                 + (f" ({promo})" if promo else "") + f", {sana} {vaqt}")
+        tugmalar.append([{"text": f"✅ #{sid}", "callback_data": f"ok:{sid}"},
+                         {"text": f"❌ #{sid}", "callback_data": f"rad:{sid}"}])
+    return "\n".join(q), tugmalar
+
+
+def tolov_tugmasi(matn="💳 Obunani uzaytirish uchun ilovani oching:"):
+    if not WEBAPP_URL:
+        return None
+    return [[{"text": "💳 Obunani uzaytirish", "web_app": {"url": WEBAPP_URL + "/app#obuna"}}]]
+
+
+# ── Bot chatining o'zida to'lov: tarif tugmasi → karta → chek rasmi
+BOT_TOLOV = {}  # user_id -> {"tarif", "promo", "kutish": "chek"/"promo", "vaqt", "msg_id"}
+BOT_TOLOV_MUDDAT = 30 * 60  # 30 daqiqa ichida chek yuborilmasa, holat unutiladi
+
+
+def bot_tolov_holati(uid):
+    h = BOT_TOLOV.get(uid)
+    if h and time.time() - h["vaqt"] > BOT_TOLOV_MUDDAT:
+        BOT_TOLOV.pop(uid, None)
+        return None
+    return h
+
+
+def tarif_tugmalari():
+    eng_arzon = min(TARIFLAR, key=lambda x: TARIFLAR[x]["narx"] / TARIFLAR[x]["kun"])
+    t = [[{"text": f"{v['nomi']} — {pul(v['narx'])}" + (" ⭐" if k == eng_arzon and k != "1oy" else ""),
+           "callback_data": f"tf:{k}"}] for k, v in TARIFLAR.items()]
+    if WEBAPP_URL:
+        t.append([{"text": "📱 Ilovada to'lash", "web_app": {"url": WEBAPP_URL + "/app#obuna"}}])
+    return t
+
+
+def obuna_xabari(uid, sarlavha=None):
+    """Obuna holati + tarif tugmalari (yoki kutilayotgan to'lov haqida)."""
+    if not KARTA_RAQAM:
+        return (sarlavha or "⭐ Obuna") + ("\n\n" + TOLOV_MATNI if TOLOV_MATNI else
+                                          "\n\nTo'lov hali sozlanmagan. Administrator bilan bog'laning."), None
+    k = _kutilayotgan(uid)
+    if k:
+        return (f"⏳ To'lovingiz tekshirilmoqda: {TARIFLAR.get(k[1], {}).get('nomi', k[1])}, {pul(k[2])}.\n"
+                "Tasdiqlangach shu yerga xabar keladi."), [[{"text": "✖️ To'lovni bekor qilish", "callback_data": "tk"}]]
+    r = foydalanuvchi_qatori(uid)
+    bosh = sarlavha or (f"⭐ Obuna: {r[4]} gacha" if r and r[4] else "⭐ Obuna")
+    return f"{bosh}\n\nTarifni tanlang:", tarif_tugmalari()
+
+
+def _html(s):
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def tolov_korsatmasi(uid):
+    """Tanlangan tarif uchun karta va summa (HTML) + tugmalar."""
+    h = BOT_TOLOV[uid]
+    n = narx_hisobla(h["tarif"], h.get("promo"), uid)
+    q = [f"📦 <b>{_html(n['nomi'])}</b> ({n['kun']} kun)"]
+    if n["promo"]:
+        q.append(f"🏷 {_html(n['promo'])}: −{n['foiz']}% (<s>{_html(pul(n['narx']))}</s>)")
+    q += [f"💰 To'lanadi: <b>{_html(pul(n['summa']))}</b>", "",
+          "1️⃣ Shu kartaga o'tkazing (raqamni bosib nusxalang):",
+          f"<code>{_html(karta_korinishi())}</code>" + (f"\n{_html(KARTA_EGASI)}" if KARTA_EGASI else ""), "",
+          "2️⃣ O'tkazma chekini (skrinshot) <b>shu chatga rasm qilib</b> yuboring."]
+    tugmalar = [[{"text": "🏷 Promokod kiritish", "callback_data": "pk"}] if not n["promo"] else [],
+                [{"text": "⬅️ Boshqa tarif", "callback_data": "tl"}, {"text": "✖️ Bekor", "callback_data": "tb"}]]
+    return "\n".join(q), [t for t in tugmalar if t]
+
+
+def bot_tolov_tugmasi(uid, tur, q, chat_id, msg_id):
+    """tf:<tarif> / pk / tl / tb / tk tugmalari. Qaytaradi: tugma javobi matni."""
+    if tur == "tf" and len(q) == 2 and q[1] in TARIFLAR:
+        if _kutilayotgan(uid):
+            matn, tug = obuna_xabari(uid)
+            tahrirla(chat_id, msg_id, matn, tug)
+            return ""
+        eski = bot_tolov_holati(uid) or {}
+        BOT_TOLOV[uid] = {"tarif": q[1], "promo": eski.get("promo"), "kutish": "chek", "vaqt": time.time(), "msg_id": msg_id}
+        try:
+            matn, tug = tolov_korsatmasi(uid)
+        except ApiXato:  # promokod endi yaroqsiz bo'lsa
+            BOT_TOLOV[uid]["promo"] = None
+            matn, tug = tolov_korsatmasi(uid)
+        tahrirla(chat_id, msg_id, matn, tug, html=True)
+        return ""
+    if tur == "pk":
+        h = bot_tolov_holati(uid)
+        if not h:
+            return "Avval tarifni tanlang"
+        h.update(kutish="promo", vaqt=time.time())
+        yubor(uid, "🏷 Promokodni yozing:")
+        return ""
+    if tur == "tl":
+        BOT_TOLOV.pop(uid, None)
+        matn, tug = obuna_xabari(uid)
+        tahrirla(chat_id, msg_id, matn, tug)
+        return ""
+    if tur == "tb":
+        BOT_TOLOV.pop(uid, None)
+        tahrirla(chat_id, msg_id, "To'lov bekor qilindi. Kerak bo'lsa: /obuna")
+        return ""
+    if tur == "tk":
+        try:
+            tolov_bekor_qil(uid)
+        except ApiXato as e:
+            return str(e)
+        tahrirla(chat_id, msg_id, "↩️ To'lov bekor qilindi. Qayta to'lash: /obuna")
+        return "Bekor qilindi"
+    return None
+
+
+def bot_tolov_xabari(xabar, uid, ism, matn):
+    """To'lov jarayonidagi foydalanuvchining xabari (chek rasmi yoki promokod). Ishlansa True."""
+    h = bot_tolov_holati(uid)
+    if not h:
+        return False
+    rasmli = bool(xabar.get("photo") or (xabar.get("document") or {}).get("mime_type", "").startswith("image/"))
+    if h["kutish"] == "promo" and matn and not matn.startswith("/") and not rasmli:
+        kod = matn.strip().upper()
+        try:
+            p, xato = promo_tekshir(kod, uid)
+            if xato:
+                raise ApiXato(xato)
+            if p[1] == "kun":
+                DB.execute("INSERT INTO promo_ishlatish (kod, user_id, sana) VALUES (?,?,?)", (p[0], uid, bugun()))
+                tugash = obunani_uzaytir(uid, p[2])
+                BOT_TOLOV.pop(uid, None)
+                admin_xabar(f"🎁 Promokod {p[0]} ishlatildi: {ism} ({uid}) — +{p[2]} kun, {tugash} gacha")
+                yubor(uid, f"🎁 Sovg'a! Obunangizga {p[2]} kun qo'shildi — {tugash} gacha.")
+                return True
+            h.update(promo=p[0], kutish="chek", vaqt=time.time())
+            matn_, tug = tolov_korsatmasi(uid)
+            yubor(uid, "✅ Promokod qo'llandi!\n\n" + matn_, tug, html=True)
+        except ApiXato as e:
+            h.update(kutish="chek")
+            yubor(uid, f"❌ {e}\n\nBoshqa kod yozish uchun «🏷 Promokod kiritish» tugmasini qayta bosing yoki chekni yuboring.")
+        return True
+    if rasmli:
+        try:
+            rasm = rasm_yukla(xabar)
+        except Exception:
+            yubor(uid, "Rasmni yuklab bo'lmadi (5 MB dan oshmasin). Qayta yuboring.")
+            return True
+        if not rasm:
+            return False
+        try:
+            sid = tolov_sorov_yarat(uid, ism, h["tarif"], h.get("promo"), rasm[1])
+        except ApiXato as e:
+            yubor(uid, f"❌ {e}")
+            return True
+        BOT_TOLOV.pop(uid, None)
+        yubor(uid, f"✅ Chek qabul qilindi (#{sid}). Tekshirilgach shu yerga xabar keladi — odatda bir necha soat ichida.",
+              [[{"text": "✖️ To'lovni bekor qilish", "callback_data": "tk"}]])
+        return True
+    return False
+
+
+def tarif_matni():
+    return "\n".join(f"• {v['nomi']} — {pul(v['narx'])}" for v in TARIFLAR.values())
+
+
 # ───────────────────────── Telegram ─────────────────────────
 
 def tg(metod, kutish=60, **params):
@@ -2217,11 +2717,13 @@ def tg(metod, kutish=60, **params):
         return json.loads(r.read().decode("utf-8"))
 
 
-def yubor(chat_id, matn, tugmalar=None):
+def yubor(chat_id, matn, tugmalar=None, html=False):
     matn = matn or "..."
-    qismlar = [matn[i:i + 4000] for i in range(0, len(matn), 4000)]
+    qismlar = [matn] if html else [matn[i:i + 4000] for i in range(0, len(matn), 4000)]
     for n, qism in enumerate(qismlar):
         params = {"chat_id": chat_id, "text": qism}
+        if html:
+            params["parse_mode"] = "HTML"
         if tugmalar and n == len(qismlar) - 1:
             params["reply_markup"] = {"inline_keyboard": tugmalar}
         try:
@@ -2235,8 +2737,10 @@ def yubor(chat_id, matn, tugmalar=None):
     return True
 
 
-def tahrirla(chat_id, msg_id, matn, tugmalar=None):
+def tahrirla(chat_id, msg_id, matn, tugmalar=None, html=False):
     params = {"chat_id": chat_id, "message_id": msg_id, "text": matn or "..."}
+    if html:
+        params["parse_mode"] = "HTML"
     if tugmalar:
         params["reply_markup"] = {"inline_keyboard": tugmalar}
     try:
@@ -2345,6 +2849,7 @@ Buyruqlar:
 /excel — shu oy Excel fayli
 /sozlamalar — eslatmalarni yoqish/o'chirish
 /app — 📱 ilova (grafiklar, tarix, byudjet)
+/obuna — ⭐ obuna va to'lov
 /yordam — shu yo'riqnoma
 
 Har kuni soat {soat}:00 da kunlik hisobotni o'zim yuboraman."""
@@ -2356,6 +2861,16 @@ YORDAM_ADMIN = """👑 Admin buyruqlari:
 /foydalanuvchilar — oxirgi 30 ta foydalanuvchi
 /statistika — umumiy raqamlar
 /xabar MATN — barcha faol foydalanuvchilarga xabar
+
+💳 To'lovlar:
+/kutilayotgan — tekshirilmagan to'lovlar
+(yangi to'lov chek rasmi bilan o'zi keladi — «✅ Tasdiqlash» ni bosing)
+
+🏷 Promokodlar:
+/promo YANGI20 20% 100 2026-12-31 — 20% chegirma, 100 marta, sanagacha
+/promo SOVGA7 7kun 50 — 7 kun bepul (sovg'a), 50 marta
+/promolar — barcha kodlar va statistikasi
+/promo_ochir KOD — o'chirish
 /tiklash — zaxira nusxadan bazani tiklash
 /admin — shu ro'yxat"""
 
@@ -2380,6 +2895,14 @@ def admin_buyruq(user_id, matn):
 
     if b == "/admin":
         return YORDAM_ADMIN
+
+    if b in ("/promo", "/promolar", "/promo_ochir"):
+        return promo_buyruq(matn)
+
+    if b == "/kutilayotgan":
+        t, tugmalar = kutilayotganlar_matni()
+        yubor(user_id, t, tugmalar)
+        return ""
 
     if b == "/uzaytir":
         q = matn.split()
@@ -2474,11 +2997,30 @@ def tugma_bosildi(cb):
     chat_id, msg_id = msg.get("chat", {}).get("id", uid), msg.get("message_id")
     javob = ""
     try:
+        q = data.split(":")
+        tur = q[0]
+        if tur in ("ok", "rad") and len(q) == 2:
+            if uid not in ADMINLAR:
+                javob = "Faqat admin uchun"
+                return
+            javob, qoshimcha = tolov_qarori(uid, butun(q[1], 0), tur == "ok")
+            if qoshimcha and msg_id:
+                eski = msg.get("caption") or msg.get("text") or ""
+                metod = "editMessageCaption" if msg.get("photo") else "editMessageText"
+                try:
+                    tg(metod, chat_id=chat_id, message_id=msg_id, **({"caption": (eski + qoshimcha)[:1024]}
+                       if metod == "editMessageCaption" else {"text": (eski + qoshimcha)[:4000]}))
+                except Exception as e:
+                    print(f"Xabarni yangilab bo'lmadi: {e}")
+            return
+        if tur in ("tf", "pk", "tl", "tb", "tk") and holat(uid) in ("ok", "muddat"):
+            j = bot_tolov_tugmasi(uid, tur, q, chat_id, msg_id)
+            if j is not None:
+                javob = j
+                return
         if holat(uid) != "ok":
             javob = "Obuna faol emas"
             return
-        q = data.split(":")
-        tur = q[0]
         if tur == "s" and len(q) == 2:
             yangi = "0" if sozlama(uid, q[1], "1") == "1" else "1"
             sozlama_yoz(uid, q[1], yangi)
@@ -2575,7 +3117,7 @@ def xabarni_ishla(xabar):
     if admin and matn.startswith("/"):
         j = admin_buyruq(uid, matn)
         if j is not None:
-            return yubor(uid, j)
+            return yubor(uid, j) if j else None
 
     h = holat(uid)
     if h == "yoq":
@@ -2591,10 +3133,12 @@ def xabarni_ishla(xabar):
         if not matn or matn.startswith("/"):
             return
         h = "ok"
+    if h in ("ok", "muddat") and bot_tolov_xabari(xabar, uid, ism, matn):
+        return
     if h != "ok":
         if h == "muddat":
-            return yubor(uid, f"⏰ Obuna muddati tugagan. Ma'lumotlaringiz saqlanib turibdi.\n\n{TOLOV_MATNI}\n\n"
-                              f"Sizning ID raqamingiz: {uid}")
+            m_, t_ = obuna_xabari(uid, "⏰ Obuna muddati tugagan. Ma'lumotlaringiz saqlanib turibdi.")
+            return yubor(uid, m_, t_)
         return yubor(uid, "⛔ Hisobingiz o'chirilgan. Administrator bilan bog'laning.")
 
     DB.execute("UPDATE foydalanuvchilar SET oxirgi=? WHERE user_id=?", (bugun(), uid))
@@ -2604,6 +3148,9 @@ def xabarni_ishla(xabar):
         b = matn.split()[0].lower().split("@")[0]
         if b in ("/app", "/ilova"):
             return ilova_tugmasi(uid)
+        if b == "/obuna":
+            m_, t_ = obuna_xabari(uid)
+            return yubor(uid, m_, t_)
         if b in ("/start", "/yordam", "/help"):
             r = foydalanuvchi_qatori(uid)
             t = YORDAM.format(soat=HISOBOT_SOATI) + (f"\n\nObuna: {r[4]} gacha." if r and r[4] else "")
@@ -2734,9 +3281,11 @@ def kechki_hisobotlar():
             continue
         qoldi = (date.fromisoformat(tugash) - h.date()).days
         if qoldi in (3, 1) and bir_marta(f"obuna:{uid}:{tugash}:{qoldi}"):
-            yubor(uid, f"⏰ Obunangiz {qoldi} kundan keyin ({tugash}) tugaydi.\n\n{TOLOV_MATNI}\n\nID raqamingiz: {uid}")
+            m_, t_ = obuna_xabari(uid, f"⏰ Obunangiz {qoldi} kundan keyin ({tugash}) tugaydi.")
+            yubor(uid, m_, t_)
         elif qoldi < 0 and bir_marta(f"obuna:{uid}:{tugash}:tugadi"):
-            yubor(uid, f"⛔ Obuna muddati tugadi. Ma'lumotlaringiz saqlanib turibdi.\n\n{TOLOV_MATNI}\n\nID raqamingiz: {uid}")
+            m_, t_ = obuna_xabari(uid, "⛔ Obuna muddati tugadi. Ma'lumotlaringiz saqlanib turibdi.")
+            yubor(uid, m_, t_)
             admin_xabar(f"⛔ Obunasi tugadi: {uid}. Uzaytirish: /uzaytir {uid} {OBUNA_KUNI}")
 
     for uid in faol_foydalanuvchilar():
@@ -2897,6 +3446,7 @@ def main():
             {"command": "excel", "description": "Excel hisobot"},
             {"command": "sozlamalar", "description": "Eslatmalar sozlamasi"},
             {"command": "app", "description": "📱 Ilovani ochish"},
+            {"command": "obuna", "description": "⭐ Obuna va to'lov"},
             {"command": "yordam", "description": "Yo'riqnoma"},
         ])
     except Exception:

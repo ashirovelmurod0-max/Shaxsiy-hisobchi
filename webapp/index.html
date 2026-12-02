@@ -124,6 +124,20 @@ nav button.on{color:var(--green);font-weight:700}
 .monthbar button{width:44px;height:40px;border:none;background:none;border-radius:10px;font-size:20px;color:var(--green)}
 .monthbar button:disabled{color:var(--line)}
 .monthbar b{font-family:Manrope,sans-serif;font-size:16px}
+.plan{border:1.5px solid var(--line);background:var(--card);border-radius:16px;padding:14px;display:flex;align-items:center;gap:12px;width:100%;text-align:left;position:relative}
+.plan.on{border-color:var(--green);background:var(--mint)}
+.plan .dot{width:22px;height:22px;border-radius:11px;border:2px solid var(--line);flex-shrink:0;display:flex;align-items:center;justify-content:center}
+.plan.on .dot{border-color:var(--green)}
+.plan.on .dot::after{content:'';width:12px;height:12px;border-radius:6px;background:var(--green)}
+.badge{position:absolute;top:-9px;right:12px;background:#D98324;color:#fff;font-size:11px;font-weight:700;padding:3px 8px;border-radius:8px}
+.paybox{background:var(--bg);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.copyrow{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.copyrow b{font-family:Manrope,sans-serif;font-size:clamp(15px,4.6vw,19px);letter-spacing:.3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.copyrow .btn{flex-shrink:0}
+.upload{border:1.5px dashed var(--line);border-radius:16px;padding:16px;display:flex;align-items:center;gap:12px;background:var(--card);width:100%;text-align:left;position:relative}
+.upload img{width:56px;height:56px;object-fit:cover;border-radius:10px}
+.upload input{position:absolute;inset:0;opacity:0}
+.subcard{background:var(--card);border-radius:18px;padding:16px;display:flex;flex-direction:column;gap:12px}
 .emojis{display:flex;flex-wrap:wrap;gap:6px}
 .emojis button{width:42px;height:42px;border-radius:12px;border:1.5px solid transparent;background:var(--bg);font-size:20px}
 .emojis button.on{border-color:var(--green);background:var(--mint)}
@@ -166,6 +180,14 @@ const L = {
     notifs:'Eslatmalar', n_daily:'Kunlik hisobot', n_daily_sub:'Har kuni {h}:00 da', n_week:'Haftalik tahlil', n_week_sub:'Yakshanba kechqurun',
     n_pay:'To‘lov eslatmalari', n_pay_sub:'To‘lov kunidan bir kun oldin', n_debt:'Qarz muddati', n_debt_sub:'Muddat kelganda',
     lang:'Til', export:'Excel hisobot (shu oy)', export_sent:'Excel fayl bot chatiga yuborildi', sub:'Obuna', until:'gacha', rate:'Dollar kursi (Markaziy bank)',
+    sub_title:'Obuna', sub_left:'kun qoldi', sub_ends:'Obuna tugash sanasi', extend:'Obunani uzaytirish', choose_plan:'Tarifni tanlang',
+    per_mo:'oyiga', best:'Eng foydali', promo:'Promokod', apply:'Qo‘llash', promo_ok:'Promokod qo‘llandi', gift_ok:'Sovg‘a! +{n} kun qo‘shildi',
+    discount:'Chegirma', to_pay:'To‘lanadi', step_pay:'1. Shu kartaga o‘tkazing', step_check:'2. Chek rasmini yuklang', card_holder:'Karta egasi',
+    copy:'Nusxalash', copied:'Nusxalandi', upload_check:'Chek (skrinshot) yuklash', upload_hint:'Bank ilovasidagi o‘tkazma cheki', change:'O‘zgartirish',
+    send_check:'Chekni yuborish', sent_ok:'Chek yuborildi! Tekshirilgach xabar keladi', pending:'To‘lov tekshirilmoqda', pending_sub:'Odatda bir necha soat ichida tasdiqlanadi. Tasdiqlangach botga xabar keladi.',
+    cancel_pay:'To‘lovni bekor qilish', check_req:'Chek rasmini yuklang', pay_off:'To‘lov hali sozlanmagan. Administrator bilan bog‘laning.',
+    expired_sub:'Ma’lumotlaringiz saqlanib turibdi. Davom etish uchun obunani uzaytiring.', rejected:'Oxirgi to‘lov tasdiqlanmagan. To‘g‘ri chekni qayta yuboring.',
+    days_word:'kun', details:'Batafsil',
     faq:'Ko‘p beriladigan savollar', open_tg:'Ilovani Telegram ichidan oching', expired:'Obuna muddati tugagan', your_id:'ID raqamingiz',
     error:'Xatolik', retry:'Qayta urinish', som:'so‘m', bot_hint:'Botga oddiy gap bilan ham yozsa bo‘ladi: «taksi 25 ming»',
     wd:['Du','Se','Ch','Pa','Ju','Sh','Ya'], wdl:['dushanba','seshanba','chorshanba','payshanba','juma','shanba','yakshanba'],
@@ -196,6 +218,14 @@ const L = {
     notifs:'Уведомления', n_daily:'Ежедневный отчёт', n_daily_sub:'Каждый день в {h}:00', n_week:'Недельный анализ', n_week_sub:'В воскресенье вечером',
     n_pay:'Напоминания о платежах', n_pay_sub:'За день до платежа', n_debt:'Срок долга', n_debt_sub:'Когда наступает срок',
     lang:'Язык', export:'Отчёт Excel (этот месяц)', export_sent:'Файл Excel отправлен в чат бота', sub:'Подписка', until:'до', rate:'Курс доллара (ЦБ)',
+    sub_title:'Подписка', sub_left:'дн. осталось', sub_ends:'Подписка до', extend:'Продлить подписку', choose_plan:'Выберите тариф',
+    per_mo:'в месяц', best:'Выгоднее всего', promo:'Промокод', apply:'Применить', promo_ok:'Промокод применён', gift_ok:'Подарок! +{n} дн.',
+    discount:'Скидка', to_pay:'К оплате', step_pay:'1. Переведите на эту карту', step_check:'2. Загрузите чек', card_holder:'Владелец карты',
+    copy:'Копировать', copied:'Скопировано', upload_check:'Загрузить чек (скриншот)', upload_hint:'Чек перевода из банковского приложения', change:'Изменить',
+    send_check:'Отправить чек', sent_ok:'Чек отправлен! После проверки придёт сообщение', pending:'Платёж проверяется', pending_sub:'Обычно подтверждается в течение нескольких часов. Придёт сообщение в боте.',
+    cancel_pay:'Отменить платёж', check_req:'Загрузите фото чека', pay_off:'Оплата ещё не настроена. Свяжитесь с администратором.',
+    expired_sub:'Ваши данные сохранены. Продлите подписку, чтобы продолжить.', rejected:'Последний платёж не подтверждён. Отправьте правильный чек.',
+    days_word:'дн.', details:'Подробнее',
     faq:'Частые вопросы', open_tg:'Откройте приложение внутри Telegram', expired:'Подписка закончилась', your_id:'Ваш ID',
     error:'Ошибка', retry:'Повторить', som:'сум', bot_hint:'Можно просто написать боту: «такси 25 тысяч»',
     wd:['Пн','Вт','Ср','Чт','Пт','Сб','Вс'], wdl:['понедельник','вторник','среда','четверг','пятница','суббота','воскресенье'],
@@ -460,12 +490,12 @@ function entrySheet(turi, a) {
     const summa = parseNum(sum.value);
     if (!summa) return toast(t('amount_req'), true);
     if (!st.toifa) return toast(t('cat_req'), true);
-    busy(e.currentTarget, true);
+    busy(e.target.closest('button'), true);
     const body = { turi: st.turi, summa, toifa_id: st.toifa, hamyon_id: st.w, sana: st.sana, izoh: $('#note', el).value.trim() };
     try {
       const r = edit ? await api('amal_ozgartir', { ...body, id: a.id }) : await api('amal_qosh', body);
       closeSheet(); toast(t('saved') + (r.ogohlantirish ? '\n' + r.ogohlantirish : '')); refresh();
-    } catch (err) { busy(e.currentTarget, false); toast(err.message, true); }
+    } catch (err) { busy(e.target.closest('button'), false); toast(err.message, true); }
   };
   if (edit) $('#del', el).onclick = () => delEntry(a);
 }
@@ -513,11 +543,11 @@ function transferSheet(a) {
   $('#save', el).onclick = async (e) => {
     const summa = parseNum(sum.value);
     if (!summa) return toast(t('amount_req'), true);
-    busy(e.currentTarget, true);
+    busy(e.target.closest('button'), true);
     try {
       await api('otkazma', { dan_id: st.dan, ga_id: st.ga, summa, summa2: parseNum(recv.value) || null, izoh: $('#note', el).value.trim() });
       closeSheet(); toast(t('saved')); refresh();
-    } catch (err) { busy(e.currentTarget, false); toast(err.message, true); }
+    } catch (err) { busy(e.target.closest('button'), false); toast(err.message, true); }
   };
 }
 
@@ -615,11 +645,11 @@ function catSheet(c, turi) {
   const drawE = () => { $('#em', el).innerHTML = EMOJIS.map((e) => `<button class="${e === belgi ? 'on' : ''}" data-e="${e}">${e}</button>`).join(''); $$('[data-e]', el).forEach((b) => b.onclick = () => { belgi = b.dataset.e; drawE(); }); };
   drawE();
   $('#save', el).onclick = async (e) => {
-    busy(e.currentTarget, true);
+    busy(e.target.closest('button'), true);
     try {
       await api('toifa_saqla', { id: c ? c.id : null, nomi: $('#cn', el).value.trim(), belgi, turi, limit: $('#cl', el) ? parseNum($('#cl', el).value) : 0 });
       await reloadMe(); closeSheet(); toast(t('saved')); refresh();
-    } catch (err) { busy(e.currentTarget, false); toast(err.message, true); }
+    } catch (err) { busy(e.target.closest('button'), false); toast(err.message, true); }
   };
   if (edit) $('#del', el).onclick = async () => {
     if (!(await ask(`${c.nomi}: ${t('del')}?`))) return;
@@ -650,11 +680,11 @@ function paySheet(p) {
   $('#save', el).onclick = async (e) => {
     const summa = parseNum($('#ps', el).value);
     if (!summa) return toast(t('amount_req'), true);
-    busy(e.currentTarget, true);
+    busy(e.target.closest('button'), true);
     try {
       await api('tolov_saqla', { id: p ? p.id : null, nomi: $('#pn', el).value.trim(), summa, valyuta: st.val, kun: parseInt($('#pd', el).value, 10) || 0, qolgan: parseInt($('#pq', el).value, 10) || null, toifa_id: st.c, hamyon_id: st.w });
       closeSheet(); toast(t('saved')); refresh();
-    } catch (err) { busy(e.currentTarget, false); toast(err.message, true); }
+    } catch (err) { busy(e.target.closest('button'), false); toast(err.message, true); }
   };
   if ($('#skip', el)) $('#skip', el).onclick = async () => { try { await api('tolov_otkaz', { id: p.id }); closeSheet(); toast(t('saved')); refresh(); } catch (err) { toast(err.message, true); } };
   if (edit) $('#del', el).onclick = async () => {
@@ -724,11 +754,11 @@ function debtForm(kim, harakat, val) {
     const summa = parseNum(sum.value), name = kim || $('#dk', el).value.trim();
     if (!name) return toast(t('person'), true);
     if (!summa) return toast(t('amount_req'), true);
-    busy(e.currentTarget, true);
+    busy(e.target.closest('button'), true);
     try {
       await api('qarz_yoz', { kim: name, harakat: st.h, summa, valyuta: st.val, muddat: $('#due', el) ? $('#due', el).value || null : null, izoh: $('#note', el).value.trim() });
       closeSheet(); toast(t('saved')); refresh();
-    } catch (err) { busy(e.currentTarget, false); toast(err.message, true); }
+    } catch (err) { busy(e.target.closest('button'), false); toast(err.message, true); }
   };
 }
 
@@ -741,6 +771,7 @@ async function Profile() {
   const N = [['kunlik_hisobot', t('n_daily'), t('n_daily_sub', { h: m.hisobot_soati })], ['haftalik', t('n_week'), t('n_week_sub')], ['tolov_eslatma', t('n_pay'), t('n_pay_sub')], ['qarz_eslatma', t('n_debt'), t('n_debt_sub')]];
   $('#screen').innerHTML = `
     <div class="row"><span class="av r" style="width:52px;height:52px;border-radius:26px;font-size:17px">${esc(initials(m.ism || '?'))}</span><span class="grow col"><b style="font-size:18px">${esc(m.ism || '')}</b><span class="small muted">${t('sub')}: ${m.obuna ? esc(m.obuna) + ' ' + t('until') : '—'}</span></span></div>
+    <div id="subBox"></div>
     <div class="col" style="gap:8px"><span class="cap">${t('wallets')}</span>
       <div class="list">${m.hamyonlar.map((w) => `<button class="item" data-w="${w.id}"><span class="av">${w.valyuta === 'UZS' ? '👛' : '💵'}</span><span class="grow col" style="gap:2px"><b class="ell" style="font-size:14px">${esc(w.nomi)}</b><span class="small muted">${w.valyuta}${w.asosiy ? ' · ' + t('main') : ''}</span></span><b style="font-size:14px;white-space:nowrap">${esc(money(w.qoldiq, w.valyuta))}</b></button>`).join('')}<button class="item" id="addW" style="color:var(--green);font-weight:600">${ic('plus', '#1F5A4A', 18, 2.4)}${t('add_wallet')}</button></div></div>
     <div class="col" style="gap:8px"><span class="cap">${t('notifs')}</span>
@@ -752,12 +783,13 @@ async function Profile() {
     <span class="small muted" style="text-align:center">${esc(m.bot)} · ${esc(m.versiya)}</span>`;
   $$('[data-w]').forEach((b) => b.onclick = () => walletSheet(wById(+b.dataset.w)));
   $('#addW').onclick = () => walletSheet(null);
+  subCard($('#subBox'));
   $$('[data-s]').forEach((b) => b.onclick = async () => {
     const on = !b.classList.contains('on'); b.classList.toggle('on', on); b.setAttribute('aria-checked', on);
     try { await api('sozlama', { kalit: b.dataset.s, qiymat: on }); S.me.sozlamalar[b.dataset.s] = on; haptic(); } catch (e) { b.classList.toggle('on', !on); toast(e.message, true); }
   });
   $$('[data-l]').forEach((b) => b.onclick = async () => { LANG = b.dataset.l; document.documentElement.lang = LANG; try { await api('sozlama', { kalit: 'til', qiymat: LANG }); } catch (e) {} go('profile'); });
-  $('#xl').onclick = async (e) => { busy(e.currentTarget, true); try { await api('excel', {}); toast(t('export_sent')); } catch (err) { toast(err.message, true); } busy(e.currentTarget, false); };
+  $('#xl').onclick = async (e) => { busy(e.target.closest('button'), true); try { await api('excel', {}); toast(t('export_sent')); } catch (err) { toast(err.message, true); } busy(e.target.closest('button'), false); };
 }
 
 function walletSheet(w) {
@@ -779,18 +811,145 @@ function walletSheet(w) {
   $('#wa', el).onclick = () => { if (edit && w.asosiy) return; st.asosiy = !st.asosiy; draw(); };
   draw();
   $('#save', el).onclick = async (e) => {
-    busy(e.currentTarget, true);
+    busy(e.target.closest('button'), true);
     try {
       const body = { id: w ? w.id : null, nomi: $('#wn', el).value.trim(), valyuta: st.val, asosiy: st.asosiy };
       const raw = wb.value.trim();
       if (raw !== '' && (!edit || parseNum(raw) !== w.qoldiq)) body.qoldiq = parseNum(raw);
       await api('hamyon_saqla', body); await reloadMe(); closeSheet(); toast(t('saved')); refresh();
-    } catch (err) { busy(e.currentTarget, false); toast(err.message, true); }
+    } catch (err) { busy(e.target.closest('button'), false); toast(err.message, true); }
   };
   if ($('#del', el)) $('#del', el).onclick = async () => {
     if (!(await ask(`${w.nomi}: ${t('del')}?`))) return;
     try { await api('hamyon_ochir', { id: w.id }); await reloadMe(); closeSheet(); toast(t('deleted')); refresh(); } catch (err) { toast(err.message, true); }
   };
+}
+
+// ───────── Obuna va to'lov ─────────
+async function subCard(box) {
+  let ob; try { ob = await api('obuna'); } catch (e) { return; }
+  const left = ob.qoldi_kun;
+  box.innerHTML = `<div class="subcard"><div class="between"><span class="col"><span class="cap" style="padding:0">⭐ ${t('sub_title')}</span><b style="font-size:16px">${ob.tugash ? esc(dayLabel(ob.tugash)) : '—'}</b></span>${left != null ? `<span class="pill ${left <= 3 ? 'w' : ''}">${Math.max(0, left)} ${t('sub_left')}</span>` : ''}</div>
+    ${ob.kutilmoqda ? `<div class="paybox" style="flex-direction:row;align-items:center"><span style="font-size:22px">⏳</span><span class="col"><b style="font-size:14px">${t('pending')}</b><span class="small muted">${esc(ob.kutilmoqda.tarif)} · ${fmt(ob.kutilmoqda.summa)} ${t('som')}</span></span></div>` : ''}
+    <button class="btn ${ob.kutilmoqda ? 'sec2' : ''}" id="extBtn">${ob.kutilmoqda ? t('details') : t('extend')}</button></div>`;
+  $('#extBtn', box).onclick = () => paySheet2(ob);
+}
+
+function paySheet2(ob) {
+  const el = openSheet('');
+  payView(el, ob, () => { closeSheet(); refresh(); });
+}
+
+function copyText(txt) {
+  const done = () => toast(t('copied'));
+  if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(txt).then(done, () => fallback());
+  fallback();
+  function fallback() { const a = document.createElement('textarea'); a.value = txt; document.body.appendChild(a); a.select(); try { document.execCommand('copy'); done(); } catch (e) {} a.remove(); }
+}
+
+function compressImage(file) {
+  return new Promise((res, rej) => {
+    const rd = new FileReader();
+    rd.onerror = () => rej(new Error(t('check_req')));
+    rd.onload = () => {
+      const img = new Image();
+      img.onerror = () => rej(new Error(t('check_req')));
+      img.onload = () => {
+        const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+        const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+        res(c.toDataURL('image/jpeg', 0.82));
+      };
+      img.src = rd.result;
+    };
+    rd.readAsDataURL(file);
+  });
+}
+
+// root ichiga to'lov oqimini chizadi. onDone — chek yuborilgach yoki sovg'a kodi qo'llangach.
+function payView(root, ob, onDone) {
+  const st = { tarif: '1yil', promo: null, foiz: 0, narx: null, rasm: null };
+  const grip = root.classList.contains('sheet') ? '<div class="grip"></div>' : '';
+  if (!ob.karta) { root.innerHTML = grip + `<div class="empty">${t('pay_off')}${ob.aloqa ? '<br><b>' + esc(ob.aloqa) + '</b>' : ''}</div>`; return; }
+  if (ob.kutilmoqda) {
+    root.innerHTML = grip + `<div class="center" style="min-height:0;padding:16px 0"><div style="font-size:44px">⏳</div><b class="h" style="font-size:19px">${t('pending')}</b>
+      <span class="muted small">${esc(ob.kutilmoqda.tarif)} · ${fmt(ob.kutilmoqda.summa)} ${t('som')}${ob.kutilmoqda.promo ? ' · ' + esc(ob.kutilmoqda.promo) : ''}</span>
+      <span class="muted" style="font-size:14px">${t('pending_sub')}</span></div><button class="btn danger" id="cancelPay">${t('cancel_pay')}</button>`;
+    $('#cancelPay', root).onclick = async () => {
+      if (!(await ask(t('cancel_pay') + '?'))) return;
+      try { await api('tolov_bekor'); toast(t('deleted')); onDone(); } catch (e) { toast(e.message, true); }
+    };
+    return;
+  }
+  const plans = ob.tariflar;
+  const maxMo = Math.max(...plans.map((p) => p.oyiga));
+  root.innerHTML = grip + `
+    <span class="sec">${t('choose_plan')}</span>
+    ${ob.oxirgi_natija && ob.oxirgi_natija.holat === 'rad' ? `<div class="alert" style="background:var(--errBg)"><span style="font-size:18px">❌</span><span class="small" style="font-weight:600;color:var(--err)">${t('rejected')}</span></div>` : ''}
+    <div class="col" style="gap:12px" id="plans"></div>
+    <div class="row" style="gap:8px"><input class="input" id="promoIn" placeholder="${esc(t('promo'))}" autocapitalize="characters" style="text-transform:uppercase" maxlength="20"><button class="btn sec2" id="promoBtn" style="flex-shrink:0">${t('apply')}</button></div>
+    <div class="paybox" id="sum"></div>
+    <span class="cap">${t('step_pay')}</span>
+    <div class="paybox">
+      <div class="copyrow"><b>${esc(ob.karta)}</b><button class="btn sm sec2" id="cpCard">${t('copy')}</button></div>
+      ${ob.karta_egasi ? `<span class="small muted">${t('card_holder')}: <b style="color:var(--ink)">${esc(ob.karta_egasi)}</b></span>` : ''}
+    </div>
+    <span class="cap">${t('step_check')}</span>
+    <label class="upload" id="upl"><span id="uplIc" style="font-size:26px">🧾</span><span class="col grow"><b style="font-size:14px" id="uplT">${t('upload_check')}</b><span class="small muted">${t('upload_hint')}</span></span><input type="file" id="file" accept="image/*"></label>
+    <button class="btn big" id="sendBtn">${t('send_check')}</button>`;
+  const drawPlans = () => {
+    $('#plans', root).innerHTML = plans.map((p) => `<button class="plan ${p.id === st.tarif ? 'on' : ''}" data-p="${p.id}">${p.oyiga < maxMo && p.id === '1yil' ? `<span class="badge">${t('best')}</span>` : ''}<span class="dot"></span><span class="grow col" style="gap:2px"><b style="font-size:16px">${esc(L[LANG] === L.ru ? p.nomi.replace('oy', 'мес.').replace('yil', 'год') : p.nomi)}</b><span class="small muted">${fmt(p.oyiga)} ${t('som')} / ${t('per_mo')}${p.oyiga < maxMo ? ` · −${Math.round((1 - p.oyiga / maxMo) * 100)}%` : ''}</span></span><b style="font-size:16px;white-space:nowrap">${fmt(p.narx)} ${t('som')}</b></button>`).join('');
+    $$('[data-p]', root).forEach((b) => b.onclick = () => { st.tarif = b.dataset.p; drawPlans(); price(); });
+  };
+  const drawSum = () => {
+    const p = plans.find((x) => x.id === st.tarif), n = st.narx || { narx: p.narx, summa: p.narx, chegirma: 0 };
+    $('#sum', root).innerHTML = (n.chegirma ? `<div class="between small"><span class="muted">${t('discount')} (${esc(st.promo)}, −${st.foiz}%)</span><b style="color:var(--ok)">−${fmt(n.chegirma)} ${t('som')}</b></div>` : '')
+      + `<div class="copyrow"><span class="col" style="gap:2px;min-width:0"><span class="small muted">${t('to_pay')}${n.chegirma ? ` · <s>${fmt(n.narx)}</s>` : ''}</span><b style="font-size:22px">${fmt(n.summa)} ${t('som')}</b></span><button class="btn sm sec2" id="cpSum">${t('copy')}</button></div>`;
+    $('#cpSum', root).onclick = () => copyText(String(n.summa));
+  };
+  async function price() {
+    if (!st.promo) { st.narx = null; return drawSum(); }
+    try { st.narx = await api('narx', { tarif: st.tarif, promo: st.promo }); } catch (e) { st.promo = null; st.narx = null; toast(e.message, true); }
+    drawSum();
+  }
+  drawPlans(); drawSum();
+  $('#cpCard', root).onclick = () => copyText(ob.karta.replace(/\s/g, ''));
+  $('#promoBtn', root).onclick = async (e) => {
+    const kod = $('#promoIn', root).value.trim().toUpperCase();
+    if (!kod) return toast(t('promo'), true);
+    busy(e.target.closest('button'), true);
+    try {
+      const r = await api('promo_qollash', { promo: kod });
+      if (r.turi === 'kun') { toast(t('gift_ok', { n: r.kun })); busy(e.target.closest('button'), false); return onDone(); }
+      st.promo = r.kod; st.foiz = r.foiz; await price(); if (st.narx) toast(t('promo_ok'));
+    } catch (err) { toast(err.message, true); }
+    busy(e.target.closest('button'), false);
+  };
+  $('#file', root).onchange = async (e) => {
+    const f = e.target.files && e.target.files[0]; if (!f) return;
+    try {
+      st.rasm = await compressImage(f);
+      $('#uplIc', root).innerHTML = `<img src="${st.rasm}" alt="">`;
+      $('#uplT', root).textContent = '✓ ' + t('change');
+      $('#upl', root).style.borderColor = 'var(--green)';
+    } catch (err) { toast(err.message, true); }
+  };
+  $('#sendBtn', root).onclick = async (e) => {
+    if (!st.rasm) return toast(t('check_req'), true);
+    busy(e.target.closest('button'), true);
+    try { await api('tolov_yubor', { tarif: st.tarif, promo: st.promo, rasm: st.rasm }); toast(t('sent_ok')); onDone(); }
+    catch (err) { busy(e.target.closest('button'), false); toast(err.message, true); }
+  };
+}
+
+async function expiredScreen(d) {
+  $('#nav').hidden = true;
+  let ob; try { ob = await api('obuna'); } catch (e) { return failScreen(e, () => expiredScreen(d)); }
+  $('#screen').innerHTML = `<div class="col" style="gap:6px;text-align:center;align-items:center;padding-top:8px"><div style="font-size:44px">⏰</div><b class="h" style="font-size:21px">${t('expired')}</b><span class="muted" style="font-size:14px">${t('expired_sub')}</span></div><div class="subcard" id="payRoot"></div>`;
+  payView($('#payRoot'), ob, async () => {
+    try { S.me = await api('men'); LANG = S.me.til === 'ru' ? 'ru' : 'uz'; renderNav(); go('home'); }
+    catch (e) { expiredScreen(d); }
+  });
 }
 
 // ───────── Ishga tushirish ─────────
@@ -799,11 +958,13 @@ function walletSheet(w) {
   catch (e) {
     const d = e.data || {};
     if (e.status === 401) { $('#screen').innerHTML = `<div class="center"><div style="font-size:44px">📱</div><b>${t('open_tg')}</b></div>`; return; }
-    if (e.status === 403) { $('#screen').innerHTML = `<div class="center"><div style="font-size:44px">⏰</div><b class="h" style="font-size:20px">${t('expired')}</b><span class="muted">${esc(d.tolov_matni || '')}</span><span class="small muted">${t('your_id')}: <b>${esc(d.id || '')}</b></span></div>`; return; }
+    if (e.status === 403 && d.sabab === 'muddat') return expiredScreen(d);
+    if (e.status === 403) { $('#screen').innerHTML = `<div class="center"><div style="font-size:44px">⛔</div><b class="h" style="font-size:20px">${esc(e.message)}</b><span class="small muted">${t('your_id')}: <b>${esc(d.id || '')}</b></span></div>`; return; }
     return failScreen(e, boot);
   }
   LANG = S.me.til === 'ru' ? 'ru' : 'uz'; document.documentElement.lang = LANG;
   renderNav(); go('home');
+  if (location.hash === '#obuna') { try { paySheet2(await api('obuna')); } catch (e) {} }
 })();
 </script>
 </body>
